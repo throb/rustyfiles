@@ -50,7 +50,7 @@ pub fn collapse(entries: &[Entry], visible: &mut Vec<u32>) -> HashMap<Arc<str>, 
         let name = entries[frames[0].1 as usize].name.clone();
         let (runs, gaps) = ranges(frames.iter().map(|f| f.0), width);
         let mark = if gaps.is_empty() { "" } else { "⚠ " };
-        labels.insert(name, format!("{mark}{prefix}[{runs}].{ext}  ×{}", frames.len()));
+        labels.insert(name, format!("{mark}{prefix}[{runs}].{ext}"));
         hidden.extend(frames[1..].iter().map(|f| f.1));
     }
     visible.retain(|i| !hidden.contains(i));
@@ -100,6 +100,17 @@ mod tests {
         let mut visible = vec![0,1,2,3,4];
         let labels = collapse(&entries, &mut visible);
         assert_eq!(visible, [1,2,3,4]);
-        assert_eq!(labels["雪.0001.exr"], "⚠ 雪.[0001, 0003].exr  ×2");
+        assert_eq!(labels["雪.0001.exr"], "⚠ 雪.[0001, 0003].exr");
+    }
+
+    #[test]
+    fn sequence_label_ends_at_the_extension() {
+        let entries: Vec<_> = (1001..=1351).map(|n| {
+            Entry::new(&format!("shot.{n}.exr"), rf_core::entry::EntryKind::File, 0, 0, 0, 0)
+        }).collect();
+        let mut visible = (0..351).collect();
+        let labels = collapse(&entries, &mut visible);
+        assert_eq!(visible, [0]);
+        assert_eq!(labels["shot.1001.exr"], "shot.[1001-1351].exr");
     }
 }

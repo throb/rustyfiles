@@ -16,6 +16,8 @@ fn advance(i: usize, last: usize, reverse: &mut bool, mode: Mode) -> Option<usiz
 
 pub(super) struct Transport {
     seq: Sequence,
+    // During a slow decode the thumb follows the drag, but the readout belongs to the visible frame.
+    displayed: usize,
     mode: Mode,
     reverse: bool,
     playing: bool,
@@ -38,7 +40,7 @@ impl ImageView {
             if let Some(seq) = scan.await {
                 let _ = this.update(cx, |v, cx| {
                     crate::look::trace::mark("sequence transport");
-                    v.transport = Some(Transport { seq, mode: Mode::Loop, reverse: false,
+                    v.transport = Some(Transport { displayed: seq.index, seq, mode: Mode::Loop, reverse: false,
                         playing: false, fps: 24, loading: false, tick: None });
                     cx.notify();
                 });
@@ -74,8 +76,9 @@ impl ImageView {
         t.loading = true;
         let path = t.seq.frames[i].1.clone();
         let started = Instant::now();
+        let side = if self.embedded { PANE_SIDE } else { MAX_SIDE };
         let work = cx.background_spawn(async move {
-            let mut decoded = rf_win::look::decode::decode_picture(&path, MAX_SIDE)?;
+            let mut decoded = rf_win::look::decode::decode_picture(&path, side)?;
             decoded.frames.truncate(1);
             Ok(ready(decoded))
         });
@@ -93,6 +96,7 @@ impl ImageView {
                     t.playing = false;
                     for img in v.frames.drain(..) { cx.drop_image(img, None); }
                 }
+                t.displayed = i;
                 v.path = t.seq.frames[i].1.clone();
                 v.frame = 0;
                 v.loaded(result, None, cx);
@@ -116,7 +120,8 @@ impl ImageView {
         if matches!(self.state, State::Loading) || self.frames.len() > 1 { return None; }
         let i = t.seq.index;
         let last = t.seq.frames.len()-1;
-        let mut label = format!("{}  ·  {}  ·  {}/{}", t.seq.frames[i].0, t.seq.runs, i+1, last+1);
+        let shown = t.displayed;
+        let mut label = format!("{}  ·  {}  ·  {}/{}", t.seq.frames[shown].0, t.seq.runs, shown+1, last+1);
         if !t.seq.gaps.is_empty() { label.push_str(&format!("    {} {}", t!("Eksik kareler"), t.seq.gaps)); }
         let bounds = Rc::new(Cell::new(None));
         let bar = bounds.clone();
@@ -132,7 +137,7 @@ impl ImageView {
             .on_drag(Scrub, |_, _, _, cx| cx.new(|_| Scrub))
             .on_drag_move(cx.listener(|v, e: &DragMoveEvent<Scrub>, _, cx| v.scrub(e.event.position.x, e.bounds, cx)));
         let button = |id: &'static str, icon: L, text: String, action: fn(&mut ImageView, &mut Context<ImageView>)| {
-            h_flex().id(id).gap_1().px_2().h(px(28.)).rounded_md().bg(rgb(0x323944)).hover(|s| s.bg(rgb(0x465362)))
+            h_flex().id(id).gap_1().px(px(if self.embedded { 4. } else { 8. })).h(px(28.)).rounded_md().bg(rgb(0x323944)).hover(|s| s.bg(rgb(0x465362)))
                 .cursor_pointer().child(Icon::new(icon).size(px(15.)).text_color(white()))
                 .when(!text.is_empty(), |d| d.child(text)).on_click(cx.listener(move |v, _, _, cx| action(v, cx)))
         };
@@ -163,7 +168,8 @@ impl ImageView {
                     cx.notify();
                 }
             }));
-        Some(v_flex().absolute().bottom(px(8.)).left(px(8.)).right(px(8.)).px_3().py_2().rounded_lg()
+        let inset = px(if self.embedded { 0. } else { 8. });
+        Some(v_flex().absolute().bottom(inset).left(inset).right(inset).px_3().py_2().rounded_lg()
             .bg(rgba(0x171b22f5)).text_color(white()).text_xs()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().whitespace_nowrap().text_ellipsis().overflow_hidden()

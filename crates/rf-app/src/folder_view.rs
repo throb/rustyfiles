@@ -6297,7 +6297,18 @@ impl FolderView {
         let visual = download_marked(link_marked(visual, visual_px, e.link, overlay), self.part_frac(ei));
         let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
         let renaming_here = rename_input.is_some();
-        let label: AnyElement = match rename_input {
+        let sequence = self.sequence_labels.get(&e.name).filter(|_| self.multi.is_none());
+        let tile_sequence = sequence.filter(|_| style == GridStyle::Tiles && !renaming_here);
+        let label: AnyElement = if let Some(label) = tile_sequence {
+            // The frame range must survive truncation of a long shot name (#3130).
+            let (name, range) = sequence_parts(label);
+            v_flex().w_full().items_center().text_center().line_height(px(self.name_line))
+                .when(dim, |d| d.opacity(0.6))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
+                .child(div().w_full().text_size(list_text).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(name.trim_end_matches('.'))))
+                .child(div().w_full().text_size(px(if tile_w < px(130.) { 11. } else { 12. })).whitespace_nowrap().overflow_hidden().text_ellipsis().child(range.to_string()))
+                .into_any_element()
+        } else { match rename_input {
             // Auto-growing multi-line rename box in Grid Tiles (issue 1700): floats over the bottom of the tile
             // (and any row below) without shifting neighbouring tiles.
             Some(RenameInput::Multi(inp)) => {
@@ -6404,9 +6415,9 @@ impl FolderView {
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
                 .child(crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref())))
                 .into_any_element(),
-        };
+        }};
         let facts = (style == GridStyle::Cards).then(|| {
-            let mut f = vec![icons::type_label(e).to_string()];
+            let mut f = vec![sequence.map(|s| sequence_parts(s).1.to_string()).unwrap_or_else(|| icons::type_label(e).to_string())];
             if !e.is_dir() {
                 f.push(format::size(e.size));
             } else if let Some(size) = card_dir_size.clone() {
@@ -6506,7 +6517,7 @@ impl FolderView {
                         .min_w_0()
                         .gap(px(CARD_LINE_GAP))
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
-                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
+                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(sequence.map(|s| crate::rtl::display_text(sequence_parts(s).0.trim_end_matches('.'))).unwrap_or_else(|| name_text.clone())))
                         .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
                 )
                 .children(mark),
@@ -8012,6 +8023,12 @@ impl FolderView {
     }
 
     /// Item shown in the preview pane.
+    pub(crate) fn pane_target(&self) -> (Option<(PathBuf, Entry)>, Option<String>) {
+        let target = self.preview_target();
+        let label = target.as_ref().and_then(|(_, e)| self.sequence_labels.get(&e.name)).cloned();
+        (target, label)
+    }
+
     pub fn preview_target(&self) -> Option<(PathBuf, Entry)> {
         // Home: the recent item a click selected (issue 440)
         if matches!(self.location(), Location::Home) {
@@ -11540,9 +11557,14 @@ mod tile_tests {
     }
 
     #[test]
+    fn sequence_caption_keeps_brackets_in_shot_names() {
+        assert_eq!(super::sequence_parts("shot[eye].V001.[01001-01351].exr"), ("shot[eye].V001.", "[01001-01351].exr"));
+    }
+
+    #[test]
     fn sequence_width_reserves_space_for_ranges() {
         use super::{sequence_column_width, COL_W, px};
-        let label = String::from("example_render_layer_v001.[001-030, 035-090].png  ×86");
+        let label = String::from("example_render_layer_v001.[001-030, 035-090].png");
         assert_eq!(sequence_column_width(std::iter::empty()), COL_W);
         assert!(sequence_column_width([&label].into_iter()) > px(410.));
         assert_eq!(sequence_column_width([&label.repeat(10)].into_iter()), px(680.));
@@ -11998,9 +12020,12 @@ fn sequence_column_width<'a>(labels: impl Iterator<Item = &'a String>) -> Pixels
 }
 
 // Reserve the range before shortening the shot name. The full list of gaps may exceed the window.
+fn sequence_parts(label: &str) -> (&str, &str) {
+    label.split_at(label.rfind('[').unwrap_or(0))
+}
+
 fn sequence_name(label: &str, tooltip: bool) -> Stateful<Div> {
-    let start = label.rfind('[').unwrap_or(0);
-    let (name, frames) = label.split_at(start);
+    let (name, frames) = sequence_parts(label);
     h_flex().id("frame-range").flex_1().min_w_0().overflow_hidden().whitespace_nowrap()
         .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(name)))
         .child(div().flex_shrink_0().max_w_full().overflow_hidden().text_ellipsis().child(frames.to_string()))

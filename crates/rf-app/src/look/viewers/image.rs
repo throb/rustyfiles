@@ -33,6 +33,7 @@ pub const EXTENSIONS: &[&str] = &[
 
 /// Tam görüntünün en uzun kenarı (GPU doku sınırının altında).
 const MAX_SIDE: u32 = 8192;
+const PANE_SIDE: u32 = 768;
 const RAW_PREVIEW_SIDE: u32 = 2560;
 
 #[derive(Default)]
@@ -60,7 +61,7 @@ impl Viewer for ImageViewer {
         self.cleanup();
         let active = Rc::new(Cell::new(true));
         self.active = Some(active.clone());
-        self.view = Some(cx.new(|cx| ImageView::new(path, dims, raw, active, cx)));
+        self.view = Some(cx.new(|cx| ImageView::new(path, dims, raw, active, false, cx)));
         let (w, h) = dims.map_or((800.0, 600.0), |(w, h)| (w as f32, h as f32));
         let title = match dims {
             // (a design file's picture is its preview, not the design's size)
@@ -174,6 +175,7 @@ struct RawPreview {
 }
 
 pub struct ImageView {
+    embedded: bool,
     transport: Option<transport::Transport>,
     frame_task: Option<Task<()>>,
     path: PathBuf,
@@ -297,8 +299,13 @@ fn checker(dark: bool) -> Arc<RenderImage> {
 }
 
 impl ImageView {
-    fn new(path: PathBuf, dims: Option<(u32, u32)>, raw: bool, active: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn pane(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::new(path, None, false, Rc::new(Cell::new(true)), true, cx)
+    }
+
+    fn new(path: PathBuf, dims: Option<(u32, u32)>, raw: bool, active: Rc<Cell<bool>>, embedded: bool, cx: &mut Context<Self>) -> Self {
         let mut v = Self {
+            embedded,
             transport: None,
             frame_task: None,
             path: path.clone(),
@@ -332,7 +339,14 @@ impl ImageView {
             }
         })
         .detach();
-        if raw {
+        if embedded {
+            // Skip the shell icon and limit frame textures in the details pane (#3130).
+            let work = cx.background_spawn(async move { rf_win::look::decode::decode_picture(&path, PANE_SIDE).map(ready) });
+            v._tasks.push(cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |v, cx| v.loaded(result, None, cx));
+            }));
+        } else if raw {
             let load = cx.background_spawn(async move {
                 let stamp = FileStamp::read(&path);
                 let preview = rf_win::look::decode::decode_raw_preview(&path, RAW_PREVIEW_SIDE)?;
@@ -625,6 +639,21 @@ fn area_of(window: &Window) -> (f32, f32) {
 
 impl Render for ImageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.embedded {
+            let mut root = div().id("pane-sequence").relative().size_full().overflow_hidden().bg(rgb(0x171b22));
+            let mut picture = div().size_full().flex().items_center().justify_center().text_xs().text_color(white())
+                .when(self.transport.is_some(), |d| d.pb(px(84.)));
+            if let Some(frame) = self.frames.get(self.frame) {
+                picture = picture.child(img(frame.clone()).size_full().object_fit(ObjectFit::Contain));
+            } else if matches!(self.state, State::Failed(_)) {
+                picture = picture.child(t!("Bu resim açılamadı"));
+            } else {
+                picture = picture.child(t!("Yükleniyor…"));
+            }
+            root = root.child(picture);
+            if let Some(bar) = self.controls(cx) { root = root.child(bar); }
+            return root;
+        }
         let light = cx.global::<LookSettings>().look_image_theme == LookImageTheme::Light;
         let (bg, fg) = if light { (rgb(0xf3f3f3), rgb(0x1a1a1a)) } else { (rgb(0x1c1c1c), rgb(0xf0f0f0)) };
         let area = area_of(window);
