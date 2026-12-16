@@ -1640,6 +1640,7 @@ pub struct FolderView {
     pub(crate) visible: Vec<u32>,
     group_sequences: bool,
     sequence_width: Pixels,
+    sequence_tile_width: Pixels,
     pub(crate) sequence_labels: std::collections::HashMap<Arc<str>, String>,
     /// The entries in sort order, for the sort and the entries generation it was made with.
     sorted_cache: Option<(SortSpec, u64, Arc<Vec<u32>>)>,
@@ -2145,6 +2146,7 @@ impl FolderView {
             visible: Vec::new(),
             group_sequences: prefs.group_sequences,
             sequence_width: COL_W,
+            sequence_tile_width: px(0.),
             sequence_labels: Default::default(),
             sort: SortSpec {
                 key: prefs.default_sort,
@@ -3605,6 +3607,7 @@ impl FolderView {
             self.visible.clear();
             self.sequence_labels.clear();
             self.sequence_width = COL_W;
+            self.sequence_tile_width = px(0.);
             self.selected.clear();
             self.cursor = None;
             self.anchor = None;
@@ -4733,10 +4736,17 @@ impl FolderView {
         self.visible = view.visible;
         self.sequence_labels.clear();
         // Never join search hits across folders or hide individual matches during filtering.
-        if self.group_sequences && self.group == GroupBy::None && matches!(self.location(), Location::Path(_))
+        let months = self.photos() && self.group == GroupBy::Month;
+        if self.group_sequences && (self.group == GroupBy::None || months) && matches!(self.location(), Location::Path(_))
             && self.filter.query.is_empty() && self.filter.patterns.is_empty() {
+            let before = months.then(|| self.visible.clone());
             self.sequence_labels = crate::sequence::collapse(&self.entries, &mut self.visible);
+            if let Some(before) = before && !self.sequence_labels.is_empty() {
+                // A sequence belongs to the month of its first frame, even across a month boundary (#3130).
+                compact_photo_months(&mut self.rows, &mut self.row_of_vi, &before, &self.visible);
+            }
         }
+        self.sequence_tile_width = sequence_tile_width(self.sequence_labels.values());
         self.sequence_width = sequence_column_width(self.sequence_labels.values());
         // folded groups: their header stays, their items are not in the list
         if !self.collapsed.is_empty() && !self.rows.is_empty() && matches!(self.view_mode, ViewMode::Details | ViewMode::Grid) {
@@ -5184,10 +5194,15 @@ impl FolderView {
         let (entries, visible, aspects) = (&self.entries, &self.visible, &self.photo_aspects);
         let is_pic = |vi: usize| {
             let e = &entries[visible[vi] as usize];
-            !e.is_dir() && matches!(icons::category(e), icons::Category::Image | icons::Category::Video)
+            !e.is_dir() && !self.sequence_labels.contains_key(&e.name)
+                && matches!(icons::category(e), icons::Category::Image | icons::Category::Video)
         };
         let aspect = |vi: usize| aspects.get(&entries[visible[vi] as usize].name).copied().unwrap_or(1.);
-        let l = std::rc::Rc::new(photos::layout(&sections, self.visible.len(), is_pic, aspect, width.floor(), target));
+        let l = std::rc::Rc::new(photos::layout(&sections, self.visible.len(), is_pic, aspect, width.floor(), target, |vi| {
+            if self.sequence_labels.contains_key(&entries[visible[vi] as usize].name) {
+                f32::from(self.sequence_tile_width)
+            } else { photos::OTHER_W }
+        }));
         self.photo_layout = Some((key, l.clone()));
         l
     }
@@ -5532,8 +5547,9 @@ impl FolderView {
 
     fn grid_tile_w(&self) -> Pixels {
         match self.grid_style {
-            GridStyle::Tiles => px(GRID_SIZES[self.grid_size as usize].0),
-            GridStyle::Cards => px(300.),
+            GridStyle::Tiles => px(GRID_SIZES[self.grid_size as usize].0).max(self.sequence_tile_width),
+            GridStyle::Cards => px(300.).max(self.sequence_tile_width + px(96.)),
+            GridStyle::List if !self.sequence_labels.is_empty() => px(self.list_tile_w).max(self.sequence_width + px(24.)),
             GridStyle::List => px(self.list_tile_w),
             // (what is not a picture is drawn as the Grid's smallest tile)
             GridStyle::Photos => px(photos::OTHER_W),
@@ -6050,8 +6066,8 @@ impl FolderView {
                 }
                 photos::LineKind::Others { items } => {
                     let mut r = div().relative().w_full().h(unit * line.units as f32);
-                    for &(vi, x) in items {
-                        (g.tile_w, g.row_h, g.style) = (px(photos::OTHER_W), px(photos::OTHER_PITCH), GridStyle::Tiles);
+                    for &(vi, x, w) in items {
+                        (g.tile_w, g.row_h, g.style) = (px(w), px(photos::OTHER_PITCH), GridStyle::Tiles);
                         (g.visual_px, g.thumb_px) = (px(GRID_SIZES[0].2 as f32 * TILE_VISUAL), GRID_SIZES[0].2);
                         if let Some(cell) = self.grid_cell(vi, Some(0), &g, window, cx) {
                             r = r.child(div().absolute().left(px(x)).top_0().child(cell));
@@ -6305,7 +6321,7 @@ impl FolderView {
             v_flex().w_full().items_center().text_center().line_height(px(self.name_line))
                 .when(dim, |d| d.opacity(0.6))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                .child(div().w_full().text_size(list_text).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(name.trim_end_matches('.'))))
+                .child(div().w_full().text_size(list_text).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(name)))
                 .child(div().w_full().text_size(px(if tile_w < px(130.) { 11. } else { 12. })).whitespace_nowrap().overflow_hidden().text_ellipsis().child(range.to_string()))
                 .into_any_element()
         } else { match rename_input {
@@ -6517,7 +6533,7 @@ impl FolderView {
                         .min_w_0()
                         .gap(px(CARD_LINE_GAP))
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
-                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(sequence.map(|s| crate::rtl::display_text(sequence_parts(s).0.trim_end_matches('.'))).unwrap_or_else(|| name_text.clone())))
+                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(sequence.map(|s| crate::rtl::display_text(sequence_parts(s).0)).unwrap_or_else(|| name_text.clone())))
                         .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
                 )
                 .children(mark),
@@ -8738,6 +8754,10 @@ impl FolderView {
         })
     }
 
+    fn name_min(&self) -> f32 {
+        if self.sequence_labels.is_empty() { 180. } else { f32::from(self.sequence_width) }
+    }
+
     /// The Name column is about a third of the list by default in the Explorer look; otherwise the other columns leave the spare room.
     fn name_fixed(&self, cx: &App) -> Option<f32> {
         let w = self.name_live.or_else(|| {
@@ -8749,7 +8769,8 @@ impl FolderView {
             } else {
                 None
             }
-        })?;
+        });
+        let w = w?.max(if self.sequence_labels.is_empty() { 0. } else { self.name_min() });
         // A width saved in a wider pane is capped to this one, as the drag and the fit cap it.
         let most = f32::from(self.content_width) - 20. - self.gutter() - 60.;
         Some(if self.content_width > px(0.) { w.min(most.max(120.)) } else { w })
@@ -8757,7 +8778,7 @@ impl FolderView {
 
     /// The Name column's width now, after its saved and live widths are considered.
     fn name_now(&self, cx: &App) -> f32 {
-        self.name_fixed(cx).unwrap_or_else(|| 180. + self.spare_width(cx))
+        self.name_fixed(cx).unwrap_or_else(|| self.name_min() + self.spare_width(cx))
     }
 
     /// Which Details columns show: the ones turned on that make sense here (git inside a
@@ -8987,7 +9008,7 @@ impl FolderView {
                 used += w[7 + i];
             }
         }
-        (f32::from(self.content_width) - self.name_fixed(cx).unwrap_or(180.) - 24. - self.gutter() - used).max(0.)
+        (f32::from(self.content_width) - self.name_fixed(cx).unwrap_or_else(|| self.name_min()) - 24. - self.gutter() - used).max(0.)
     }
 
     fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -9119,7 +9140,7 @@ impl FolderView {
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.show_header_menu(ev.position, window, cx)))
             .child(
                 col("h-name", t!("Ad"), SortKey::Name, self.name_fixed(cx).map(px), false, cx)
-                    .when(self.name_fixed(cx).is_none(), |d| d.min_w(px(180.)))
+                    .when(self.name_fixed(cx).is_none(), |d| d.min_w(px(self.name_min())))
                     .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(38.)))
                     .relative()
                     .child(handle(NAME_COL, cx)),
@@ -9751,7 +9772,7 @@ impl FolderView {
                         .h_full()
                         .map(|d| match name_w {
                             Some(w) => d.w(px(w)).flex_shrink_0(),
-                            None => d.flex_1().min_w(px(180.)),
+                            None => d.flex_1().min_w(px(self.name_min())),
                         })
                         .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(22.)).pr_2().gap_1p5())
                         .when(!cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.px_2().gap_2())
@@ -11557,6 +11578,28 @@ mod tile_tests {
     }
 
     #[test]
+    fn grouped_sequences_keep_their_full_name_and_frame_range() {
+        let label = String::from("shot_010_plate_main_v001.[01001-01351].exr");
+        let (name, range) = super::sequence_parts(&label);
+        assert_eq!(format!("{name}{range}"), label);
+        assert!(super::sequence_tile_width([&label].into_iter()) > super::px(210.));
+        assert!(super::sequence_column_width([&label].into_iter()) > super::px(super::LIST_WIDTHS[1]));
+        assert_eq!(super::sequence_tile_width(std::iter::empty()), super::px(0.));
+    }
+
+    #[test]
+    fn photo_months_keep_the_first_frame_and_remove_empty_headers() {
+        use super::Row::{Header, Item};
+        let mut rows = vec![Header("May".into(), 2), Item(0), Item(1), Header("April".into(), 1), Item(2),
+            Header("March".into(), 2), Item(3), Item(4)];
+        let mut indices = vec![1, 2, 4, 6, 7];
+        super::compact_photo_months(&mut rows, &mut indices, &[4, 3, 2, 1, 0], &[3, 1, 0]);
+        assert_eq!(indices, [1, 3, 4]);
+        assert!(matches!(&rows[..], [Header(a, 1), Item(0), Header(b, 2), Item(1), Item(2)]
+            if a.as_ref() == "May" && b.as_ref() == "March"));
+    }
+
+    #[test]
     fn sequence_caption_keeps_brackets_in_shot_names() {
         assert_eq!(super::sequence_parts("shot[eye].V001.[01001-01351].exr"), ("shot[eye].V001.", "[01001-01351].exr"));
     }
@@ -12016,7 +12059,37 @@ struct SideColumn {
 // Estimate once per listing, keeping the normal width for folders without sequences.
 fn sequence_column_width<'a>(labels: impl Iterator<Item = &'a String>) -> Pixels {
     let n = labels.map(|s| s.chars().take(80).count()).max().unwrap_or(0);
-    px(64. + 7.8 * n as f32).clamp(COL_W, px(680.))
+    px(64. + 7.8 * n as f32 * crate::settings::text_scale().max(1.)).clamp(COL_W, px(680.))
+}
+
+fn compact_photo_months(rows: &mut Vec<Row>, row_of_vi: &mut Vec<usize>, before: &[u32], visible: &[u32]) {
+    let mut header = None;
+    let mut header_index = 0;
+    row_of_vi.clear();
+    let mut kept = Vec::new();
+    for row in rows.drain(..) {
+        match row {
+            Row::Header(label, _) => header = Some(label),
+            Row::Item(i) if visible.get(row_of_vi.len()) == Some(&before[i]) => {
+                if let Some(label) = header.take() { header_index = kept.len(); kept.push(Row::Header(label, 0)); }
+                if let Some(Row::Header(_, count)) = kept.get_mut(header_index) {
+                    *count += 1;
+                }
+                kept.push(Row::Item(row_of_vi.len()));
+                row_of_vi.push(kept.len() - 1);
+            }
+            _ => {}
+        }
+    }
+    *rows = kept;
+}
+
+// Cards and tiles use one line for the shot and one for its ranges (#3130).
+fn sequence_tile_width<'a>(labels: impl Iterator<Item = &'a String>) -> Pixels {
+    labels.map(|label| {
+        let (name, range) = sequence_parts(label);
+        px(24. + 8.5 * name.chars().take(96).count().max(range.chars().take(96).count()) as f32 * crate::settings::text_scale().max(1.))
+    }).fold(px(0.), Pixels::max)
 }
 
 // Reserve the range before shortening the shot name. The full list of gaps may exceed the window.
