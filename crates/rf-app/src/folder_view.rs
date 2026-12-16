@@ -1634,6 +1634,9 @@ pub struct FolderView {
     /// The step of the search under way (`Msg::Stage`), cleared when it is done.
     pub(crate) search_stage: Option<SearchStage>,
     pub(crate) visible: Vec<u32>,
+    group_sequences: bool,
+    sequence_width: Pixels,
+    pub(crate) sequence_labels: std::collections::HashMap<Arc<str>, String>,
     /// The entries in sort order, for the sort and the entries generation it was made with.
     sorted_cache: Option<(SortSpec, u64, Arc<Vec<u32>>)>,
     /// Changes whenever `entries` do (cache key of `sorted_cache`).
@@ -1826,7 +1829,7 @@ pub struct FolderView {
     /// Last commit per child of the current folder (commit columns), keyed by name.
     git_commits: Option<Arc<std::collections::HashMap<String, rf_win::git::Commit>>>,
     /// Columns view: listings of ancestor / next folders (sorted, filtered).
-    column_cache: std::collections::HashMap<PathBuf, Arc<Vec<Entry>>>,
+    column_cache: std::collections::HashMap<PathBuf, SideColumn>,
     /// What the side columns were listed with (the Open/Save window's type patterns, folders only, the sort): the cache is
     /// emptied when it changes (see `ensure_column`).
     column_spec: Option<(String, bool, SortSpec)>,
@@ -1850,7 +1853,7 @@ pub struct FolderView {
     col_scroll: ScrollHandle,
     /// The columns strip is to show its last column at the next frame its width is known (see `render_columns`).
     col_reveal: bool,
-    /// The list width the strip was last revealed for.
+    /// Last horizontal overflow, including the widths of columns loaded asynchronously.
     col_view_w: Pixels,
     col_key: Option<(PathBuf, Option<PathBuf>)>,
     /// The folder of the leftmost column, as last drawn (`column_ancestors`).
@@ -2041,7 +2044,8 @@ impl FolderView {
             }
             let s = cx.global::<crate::settings::Settings>();
             let (hidden, system, dot) = (s.show_hidden, s.show_system_files, !s.show_dot_files);
-            if (this.filter.show_hidden, this.filter.show_system, this.filter.dot_hidden) != (hidden, system, dot) {
+            if this.group_sequences != s.group_sequences || (this.filter.show_hidden, this.filter.show_system, this.filter.dot_hidden) != (hidden, system, dot) {
+                this.group_sequences = s.group_sequences;
                 this.filter.show_hidden = hidden;
                 this.filter.show_system = system;
                 this.filter.dot_hidden = dot;
@@ -2133,6 +2137,9 @@ impl FolderView {
             shell_trail: Vec::new(),
             search_stage: None,
             visible: Vec::new(),
+            group_sequences: prefs.group_sequences,
+            sequence_width: COL_W,
+            sequence_labels: Default::default(),
             sort: SortSpec {
                 key: prefs.default_sort,
                 dir: if prefs.default_sort_desc { SortDir::Desc } else { SortDir::Asc },
@@ -2612,6 +2619,7 @@ impl FolderView {
             folders_only: self.filter.folders_only,
             ..Default::default()
         };
+        let compact = self.group_sequences && shown.patterns.is_empty();
         let spec = self.column_sort(&dir, cx);
         let d2 = dir.clone();
         let work = cx.background_spawn(async move {
@@ -2630,13 +2638,27 @@ impl FolderView {
             }
             v.retain(|e| shown.accepts(e));
             v.sort_by(|a, b| spec.compare(a, b));
-            v
+            let mut width = COL_W;
+            if compact {
+                let mut visible: Vec<_> = (0..v.len() as u32).collect();
+                let labels = crate::sequence::collapse(&v, &mut visible);
+                width = sequence_column_width(labels.values());
+                let mut keep = visible.into_iter().peekable();
+                let mut i = 0;
+                v.retain_mut(|e| {
+                    let show = keep.next_if_eq(&i).is_some();
+                    i += 1;
+                    if let Some(label) = labels.get(&e.name) { e.label = Some(label.as_str().into()); }
+                    show
+                });
+            }
+            SideColumn { entries: Arc::new(v), width }
         });
         cx.spawn(async move |this, cx| {
-            let v = work.await;
+            let column = work.await;
             let _ = this.update(cx, |t, cx| {
                 if t.column_reads.finish(&dir, generation) {
-                    t.column_cache.insert(dir, Arc::new(v));
+                    t.column_cache.insert(dir, column);
                     cx.notify();
                 }
             });
@@ -2706,6 +2728,12 @@ impl FolderView {
                     // grew while it was being renamed)
                     .child(inp.render_single(Some(list_text), px(RENAME_TEXT_LIFT), false, false))
                     .into_any_element(),
+                None if self.sequence_labels.contains_key(&e.name) && self.multi.is_none() => {
+                    sequence_name(&self.sequence_labels[&e.name], !cx.global::<crate::settings::Settings>().item_hover_details)
+                        .when(dim, |d| d.opacity(0.6))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
+                        .into_any_element()
+                }
                 None => div()
                     .flex_1()
                     .min_w_0()
@@ -2776,6 +2804,14 @@ impl FolderView {
         out
     }
 
+    fn active_column_width(&self) -> Pixels {
+        self.sequence_width.min(self.content_width.max(COL_W))
+    }
+
+    fn side_width(&self, dir: &Path) -> Pixels {
+        self.column_cache.get(dir).map_or(COL_W, |c| c.width.min(self.content_width.max(COL_W)))
+    }
+
     fn render_columns(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         // (a place that is no folder, a tag or search results, is the current column alone: it was an empty view, issue 255)
         let cur = self.current_dir();
@@ -2804,17 +2840,13 @@ impl FolderView {
             self.col_key = Some(key);
             self.col_reveal = true;
         }
-        // Show the last column: the strip scrolled as far right as its columns reach (each COL_W wide), after a move to another folder
-        // and whenever the list's width changes (`content_width`, measured every frame; a change draws again). `scroll_to_item` was
-        // used: it waited for a frame an idle window never drew, and nothing followed a resize, so a narrow window showed the current
-        // column off to the right; the wheel hid that by scrolling the strip sideways until issue 560 stopped it.
-        if self.col_view_w != self.content_width {
-            self.col_view_w = self.content_width;
-            self.col_reveal = true;
-        }
-        if std::mem::take(&mut self.col_reveal) {
-            let n_cols = ancestors.len() + 1 + usize::from(next_dir.is_some());
-            let over = (COL_W * n_cols as f32 - self.content_width).max(px(0.));
+        // A side listing can finish after navigation. Reveal the new right edge when its ranges widen it.
+        let total = ancestors.iter().fold(self.active_column_width(), |w, (d, _)| w + self.side_width(d))
+            + next_dir.as_deref().map_or(px(0.), |d| self.side_width(d));
+        let over = (total - self.content_width).max(px(0.));
+        if self.col_view_w != over || self.col_reveal {
+            self.col_view_w = over;
+            self.col_reveal = false;
             self.col_scroll.set_offset(point(-over, px(0.)));
         }
 
@@ -2825,7 +2857,8 @@ impl FolderView {
         // touchpad, or clicking into a column.
         strip.style().restrict_scroll_to_axis = Some(true);
         for (k, (dir, on_path)) in ancestors.into_iter().enumerate() {
-            let list = self.column_cache.get(&dir).cloned();
+            let width = self.side_width(&dir);
+            let list = self.column_cache.get(&dir).map(|c| c.entries.clone());
             let handle = self.col_scrolls.entry(dir.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             // Bring the highlighted child into view once its listing is loaded.
             if let Some(l) = &list {
@@ -2835,12 +2868,12 @@ impl FolderView {
                     }
                 }
             }
-            strip = strip.child(static_column(("col-anc", k).into(), dir, list, Some(on_path), Some(handle), p, entity.clone()));
+            strip = strip.child(static_column(("col-anc", k).into(), dir, list, width, Some(on_path), Some(handle), p, entity.clone()));
         }
         let count = self.visible.len();
         strip = strip.child(
             div()
-                .w(COL_W)
+                .w(self.active_column_width())
                 .flex_shrink_0()
                 .h_full()
                 .border_r_1()
@@ -2856,10 +2889,11 @@ impl FolderView {
                 .when(count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode()))),
         );
         if let Some(nd) = next_dir {
-            let list = self.column_cache.get(&nd).cloned();
+            let width = self.side_width(&nd);
+            let list = self.column_cache.get(&nd).map(|c| c.entries.clone());
             // (its scroll position is kept too: a click in it makes it the list's column, which starts where it stood)
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
-            strip = strip.child(static_column("col-next".into(), nd, list, None, Some(handle), p, entity));
+            strip = strip.child(static_column("col-next".into(), nd, list, width, None, Some(handle), p, entity));
         }
         strip.into_any_element()
     }
@@ -3489,6 +3523,8 @@ impl FolderView {
             self.shell_trail.clear();
             self.search_stage = None;
             self.visible.clear();
+            self.sequence_labels.clear();
+            self.sequence_width = COL_W;
             self.selected.clear();
             self.cursor = None;
             self.anchor = None;
@@ -4093,7 +4129,7 @@ impl FolderView {
             // sorted on the listing thread
         } else if done || self.entries.len() <= 20_000 {
             self.rebuild_visible();
-        } else if self.group != GroupBy::None {
+        } else if self.group != GroupBy::None || self.group_sequences {
             // A rebuild sorts and groups everything, so one per batch would freeze the window: rebuild when the count has
             // doubled. The listing thread's sorted view replaces it at the end.
             if self.entries.len() >= self.grouped_at * 2 {
@@ -4355,6 +4391,10 @@ impl FolderView {
                 .map(|(i, _)| i as u32)
                 .collect(),
         };
+        if !self.sequence_labels.is_empty() && !self.selected.is_empty() {
+            let visible: HashSet<_> = self.visible.iter().copied().collect();
+            self.selected.retain(|i| visible.contains(i));
+        }
         self.focus_walk = false;
         if trace_live() {
             log::info!(
@@ -4611,6 +4651,13 @@ impl FolderView {
         self.rows = view.rows;
         self.row_of_vi = view.row_of_vi;
         self.visible = view.visible;
+        self.sequence_labels.clear();
+        // Never join search hits across folders or hide individual matches during filtering.
+        if self.group_sequences && self.group == GroupBy::None && matches!(self.location(), Location::Path(_))
+            && self.filter.query.is_empty() && self.filter.patterns.is_empty() {
+            self.sequence_labels = crate::sequence::collapse(&self.entries, &mut self.visible);
+        }
+        self.sequence_width = sequence_column_width(self.sequence_labels.values());
         // folded groups: their header stays, their items are not in the list
         if !self.collapsed.is_empty() && !self.rows.is_empty() && matches!(self.view_mode, ViewMode::Details | ViewMode::Grid) {
             let (mut rows, mut row_of_vi, mut visible) = (Vec::with_capacity(self.rows.len()), Vec::new(), Vec::new());
@@ -6741,7 +6788,10 @@ impl FolderView {
         let path = self.path_of(ei);
         let s = cx.global::<crate::settings::Settings>();
         if s.item_hover_details && !crate::fluent_menu::is_open(cx) && !self.native_menu && !self.pointer_away && self.renaming.is_none() {
-            let entry = self.entries[ei as usize].clone();
+            let mut entry = self.entries[ei as usize].clone();
+            if let Some(label) = self.sequence_labels.get(&entry.name) {
+                entry.label = Some(label.as_str().into());
+            }
             let folder_size = path.as_ref().filter(|_| entry.is_dir()).and_then(|p| self.hover_size_text(p, cx));
             let media: HoverMedia = path
                 .as_ref()
@@ -7249,7 +7299,7 @@ impl FolderView {
                     // the current column's rows (28 px under 4 px of padding), while the band touches that column (issue 263: it
                     // was drawn over the first column and selected nothing)
                     let (pad, h) = (4.0, 28.0);
-                    if y1 >= pad && x1 >= 0.0 && x0 <= f32::from(COL_W) {
+                    if y1 >= pad && x1 >= 0.0 && x0 <= f32::from(self.active_column_width()) {
                         let first = ((y0 - pad).max(0.0) / h) as usize;
                         let last = (((y1 - pad) / h) as usize).min(n - 1);
                         for vi in first..=last.max(first).min(n - 1) {
@@ -11407,6 +11457,15 @@ mod tile_tests {
     }
 
     #[test]
+    fn sequence_width_reserves_space_for_ranges() {
+        use super::{sequence_column_width, COL_W, px};
+        let label = String::from("example_render_layer_v001.[001-030, 035-090].png  ×86");
+        assert_eq!(sequence_column_width(std::iter::empty()), COL_W);
+        assert!(sequence_column_width([&label].into_iter()) > px(410.));
+        assert_eq!(sequence_column_width([&label.repeat(10)].into_iter()), px(680.));
+    }
+
+    #[test]
     fn a_cut_name_keeps_its_extension() {
         use super::split_for_ellipsis as split;
         assert_eq!(split("model v1.2 final.safetensors", false), ("model v1.2 final", ".safetensors"));
@@ -11843,6 +11902,30 @@ impl ColumnReads {
 }
 
 const COL_W: Pixels = px(250.);
+
+struct SideColumn {
+    entries: Arc<Vec<Entry>>,
+    width: Pixels,
+}
+
+// Estimate once per listing, keeping the normal width for folders without sequences.
+fn sequence_column_width<'a>(labels: impl Iterator<Item = &'a String>) -> Pixels {
+    let n = labels.map(|s| s.chars().take(80).count()).max().unwrap_or(0);
+    px(64. + 7.8 * n as f32).clamp(COL_W, px(680.))
+}
+
+// Reserve the range before shortening the shot name. The full list of gaps may exceed the window.
+fn sequence_name(label: &str, tooltip: bool) -> Stateful<Div> {
+    let start = label.rfind('[').unwrap_or(0);
+    let (name, frames) = label.split_at(start);
+    h_flex().id("frame-range").flex_1().min_w_0().overflow_hidden().whitespace_nowrap()
+        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(name)))
+        .child(div().flex_shrink_0().max_w_full().overflow_hidden().text_ellipsis().child(frames.to_string()))
+        .when(tooltip, |d| {
+            let tip = label.to_string();
+            d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        })
+}
 /// The most columns left of the list's own.
 const COL_ANCESTORS_MOST: usize = 6;
 
@@ -11868,6 +11951,7 @@ fn static_column(
     id: ElementId,
     dir: PathBuf,
     list: Option<Arc<Vec<Entry>>>,
+    width: Pixels,
     highlight: Option<String>,
     scroll: Option<UniformListScrollHandle>,
     p: &Palette,
@@ -11932,7 +12016,11 @@ fn static_column(
                                 Some(im) => img(im.clone()).size(px(16.)).flex_shrink_0().into_any_element(),
                                 None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, pal.dark), is_dir),
                             })
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&shown_name(e, ext))))
+                            .child(match &e.label {
+                                Some(label) if !is_dir && label.contains("].") => sequence_name(label, true).into_any_element(),
+                                _ => div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
+                                    .child(crate::rtl::display_text(&shown_name(e, ext))).into_any_element(),
+                            })
                             .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(pal.text_tertiary)))
                             // the press is the row's: the list's background under the columns took it as a click on nothing and
                             // cleared the selection, which took this column away before the button came up, and the click was lost
@@ -11974,7 +12062,7 @@ fn static_column(
         }
     };
     div()
-        .w(COL_W)
+        .w(width)
         .flex_shrink_0()
         .h_full()
         .border_r_1()

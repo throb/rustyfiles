@@ -3,6 +3,8 @@
 //! düzey göstergesi, saydamlıkta damalı zemin, animasyon, EXIF katmanı, kopyala, PNG kaydet,
 //! renkleri ters çevir, koyu/açık zemin.
 
+mod transport;
+
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,7 +68,8 @@ impl Viewer for ImageViewer {
             Some((w, h)) => format!("{w}×{h}: {name}"),
             None => name,
         };
-        let mut p = Prepared::new((w.max(240.0), h.max(160.0)), title);
+        let min = if crate::sequence::candidate(&f.path) { (560., 360.) } else { (240., 160.) };
+        let mut p = Prepared::new((w.max(min.0), h.max(min.1)), title);
         p.overlay_titlebar = true;
         p.drag_by_body = false;
         p.theme = Some(match cx.global::<LookSettings>().look_image_theme {
@@ -171,6 +174,8 @@ struct RawPreview {
 }
 
 pub struct ImageView {
+    transport: Option<transport::Transport>,
+    frame_task: Option<Task<()>>,
     path: PathBuf,
     active: Rc<Cell<bool>>,
     /// Asıl boyut (döndürülmüş); yakınlaştırma buna göre.
@@ -294,6 +299,8 @@ fn checker(dark: bool) -> Arc<RenderImage> {
 impl ImageView {
     fn new(path: PathBuf, dims: Option<(u32, u32)>, raw: bool, active: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
         let mut v = Self {
+            transport: None,
+            frame_task: None,
             path: path.clone(),
             active,
             dims: dims.map(|(w, h)| (w as f32, h as f32)),
@@ -352,6 +359,7 @@ impl ImageView {
         } else {
             v.load_with_thumbnail(false, cx);
         }
+        v.find_frames(cx);
         v
     }
 
@@ -601,6 +609,9 @@ impl ImageView {
     /// Şu anki ölçek, sığdırma ölçeği ve gösterilen boyut.
     fn layout(&self, area: (f32, f32)) -> Option<(f32, f32, (f32, f32))> {
         let dims = self.dims?;
+        let area = if self.transport.is_some() && self.frames.len() <= 1 {
+            (area.0, (area.1 - 116.).max(1.))
+        } else { area };
         let fit = zoom::fit_zoom(dims, area);
         let z = self.zoom.unwrap_or(fit);
         Some((z, fit, (dims.0 * z, dims.1 * z)))
@@ -621,7 +632,8 @@ impl Render for ImageView {
         if let Some((_, _, shown)) = layout {
             self.offset = zoom::clamp_offset(self.offset, shown, area);
         }
-        let (ox, oy) = self.offset;
+        let (ox, mut oy) = self.offset;
+        if self.transport.is_some() && self.frames.len() <= 1 { oy -= 30.; }
         let image = self.frames.get(self.frame).cloned().or_else(|| self.thumb.clone());
         let label = self.label_until.filter(|t| Instant::now() < *t).and(layout).map(|(z, ..)| format!("{:.0}%", z * 100.0));
 
@@ -724,6 +736,7 @@ impl Render for ImageView {
                     .children(self.exif.iter().map(|(k, v)| h_flex().gap_2().child(div().opacity(0.7).child(k.clone())).child(v.clone()))),
             );
         }
+        if let Some(bar) = self.controls(cx) { root = root.child(bar); }
         root.when(matches!(self.state, State::Loading) && self.thumb.is_none(), |d| {
             d.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(fg).opacity(0.6).child(t!("Yükleniyor…")))
         })
