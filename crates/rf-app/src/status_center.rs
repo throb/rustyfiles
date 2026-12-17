@@ -19,6 +19,8 @@ use rf_core::transfer::{self as xfer, OpStats, Outcome, Pace, Stage};
 use rf_win::fileops::{self, ByteProgress, Tracker, Transfer};
 
 use crate::theme::{self, Palette};
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows;
 
 #[derive(Clone, PartialEq)]
 pub enum OpPhase {
@@ -1573,6 +1575,20 @@ pub fn extract_pick(cx: &mut App, archives: Vec<std::path::PathBuf>) {
             let to = if archives.len() == 1 { ExtractTo::Into(dir) } else { ExtractTo::SmartInto(dir) };
             extract_to(cx, archives, to);
         });
+    })
+    .detach();
+}
+
+/// Asks for a folder (Windows' folder dialog) and copies the items there: F5 of Total Commander's keys in a tab with one pane.
+pub fn copy_pick(cx: &mut App, sources: Vec<std::path::PathBuf>) {
+    let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+    let title = t!("Klasöre kopyala").to_string();
+    rf_win::sta::run(move |owner| {
+        let _ = tx.send(rf_win::dialogs::pick(owner, &title, rf_win::dialogs::Pick::Folder));
+    });
+    cx.spawn(async move |cx| {
+        let Ok(Some(dest)) = rx.await else { return };
+        cx.update(|cx| transfer(cx, Transfer::Copy, sources, dest));
     })
     .detach();
 }
