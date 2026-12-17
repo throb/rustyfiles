@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["RF_SELFTEST"] == nil { DispatchQueue.global(qos: .utility).async { HyperDownload.registerBrowserHost() } }
         GlobalHotKey.apply()
         Shortcuts.installMouseMonitor()
+        PenScroll.shared.install()
         MountWatcher.start()
         // sizes and dates speak the interface's language ("bayt", decimal comma)
         setEnglish(on: !AppSettings.speaksTurkish)

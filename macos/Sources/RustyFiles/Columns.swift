@@ -48,7 +48,7 @@ final class MillerColumn: NSScrollView {
         drawsBackground = false
         hasVerticalScroller = true
         autohidesScrollers = true
-        scrollerStyle = .overlay
+        applyBrowserBars()
         documentView = rows
         rows.column = self
     }

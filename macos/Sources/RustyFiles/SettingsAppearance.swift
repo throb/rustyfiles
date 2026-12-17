@@ -31,6 +31,14 @@ extension AppSettings {
     }
 
     /// Scroll bars in the file list (off: scrolling still works, nothing is drawn).
+    static var alwaysShowBars: Bool {
+        get { flag("alwaysShowBars", false) }
+        set { store(newValue, "alwaysShowBars") }
+    }
+    static var penScroll: Bool {
+        get { flag("penScroll", false) }
+        set { store(newValue, "penScroll") }
+    }
     static var showScrollBars: Bool {
         get { flag("showScrollBars", true) }
         set { store(newValue, "showScrollBars") }
@@ -324,6 +332,12 @@ extension SettingsContent {
             .card(
                 title: String(localized: "Show scroll bars"), detail: nil, icon: "move-vertical",
                 control: .toggle(get: { AppSettings.showScrollBars }, set: { AppSettings.showScrollBars = $0 })),
+            .card(
+                title: String(localized: "Always show scroll bars"), detail: String(localized: "Keep scroll bars visible when there is more content."), icon: "move-vertical",
+                control: .toggle(get: { AppSettings.alwaysShowBars }, set: { AppSettings.alwaysShowBars = $0 })),
+            .card(
+                title: String(localized: "Pen scrolling"), detail: String(localized: "Hold the middle button and move up or down. In Columns, move left or right too. Release to stop."), icon: "move-vertical",
+                control: .toggle(get: { AppSettings.penScroll }, set: { AppSettings.penScroll = $0 })),
             .card(
                 title: String(localized: "Compact window"),
                 detail: String(localized: "The tabs, the address bar and the command bar are thinner, and the content reaches the window's right and bottom edges. Icons and text keep their size."),

@@ -408,6 +408,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             titleBar.strip.needsDisplay = true
             navBar.needsLayout = true
         }
+        if key == "showScrollBars" || key == "alwaysShowBars" { sidebar.applyScrollBars() }
         leftList.apply(settingKey: key)
         rightList.apply(settingKey: key)
         func redraw(_ v: NSView) {

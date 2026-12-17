@@ -88,7 +88,24 @@ enum SelfTest {
         }
     }
 
+    private static func penTest() {
+        let enabled = AppSettings.showScrollBars, always = AppSettings.alwaysShowBars
+        defer { AppSettings.showScrollBars = enabled; AppSettings.alwaysShowBars = always }
+        AppSettings.showScrollBars = true
+        AppSettings.alwaysShowBars = true
+        let pane = NSScrollView(frame: NSRect(x: 0,y: 0,width: 320,height: 200))
+        pane.documentView = FlippedView(frame: NSRect(x: 0,y: 0,width: 900,height: 900))
+        pane.applyBrowserBars(horizontal: true)
+        pane.layoutSubtreeIfNeeded()
+        check(pane.scrollerStyle == .legacy && pane.hasVerticalScroller && pane.hasHorizontalScroller
+            && pane.autohidesScrollers, "persistent scroll bars use overflow-aware tracks on both axes")
+        check(PenScroll.step(5, elapsed: 0.016) == 0 && PenScroll.step(-60, elapsed: 0.016) < 0
+            && PenScroll.step(60, elapsed: 0.016) > 0, "pen scroll directions and tap tolerance")
+        fflush(stdout)
+    }
+
     static func run() {
+        penTest()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rf-selftest-\(UUID().uuidString)")
         if ProcessInfo.processInfo.environment["RF_CI"] != nil {

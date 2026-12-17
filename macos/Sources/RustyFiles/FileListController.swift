@@ -273,7 +273,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         [commandBar, header, scroll, tileScroll, status, message, searchSpinner, previewPane, previewHandle, shelfPane].forEach(card.addSubview)
         pathScroll.isHidden = true
         pathScroll.hasHorizontalScroller = true
-        pathScroll.scrollerStyle = .overlay
+        pathScroll.identifier = .init("folder-path-scroll")
         pathScroll.drawsBackground = false
         pathScroll.documentView = pathStrip
         card.addSubview(pathScroll)
@@ -931,7 +931,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             groupBy = AppSettings.groupBy
             rearrange()
             rememberLayout()
-        case "showScrollBars":
+        case "showScrollBars", "alwaysShowBars":
             applyScrollBars()
         case "previewDetails":
             previewPane.needsLayout = true
@@ -3173,9 +3173,12 @@ extension FileListController {
 extension FileListController {
     /// Appearance › Show scroll bars.
     func applyScrollBars() {
-        for s in [scroll, tileScroll] {
-            s.hasVerticalScroller = AppSettings.showScrollBars
-        }
+        scroll.applyBrowserBars()
+        tileScroll.applyBrowserBars(horizontal: true)
+        pathScroll.applyBrowserBars(vertical: false, horizontal: true)
+        for side in millerLeft + [millerNext] { side.applyBrowserBars() }
+        previewPane.applyScrollBars()
+        card.needsLayout = true
     }
 }
 

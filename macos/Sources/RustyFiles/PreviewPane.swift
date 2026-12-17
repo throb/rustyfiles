@@ -24,6 +24,7 @@ final class PreviewPane: FlippedView {
     private let empty = NSTextField(labelWithString: String(localized: "Select an item to preview"))
     private let emptyIcon = NSImageView()
     private let scroll = NSScrollView()
+    func applyScrollBars() { scroll.applyBrowserBars() }
     private let content = FlippedView()
     private var shown: URL?
     private var properties: [(String, String)] = []
