@@ -131,11 +131,32 @@ jobs:
       - run: bash -n weekly-controller/weekly/Install-Mac.command
       - run: cargo test --locked --manifest-path crates/rf-mac/Cargo.toml --target-dir target/mac --release --lib
       - run: RF_UNIVERSAL=1 bash macos/build.sh release
+      - name: Package the universal Mac app for testing
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- crates/rf-mac/Cargo.lock Cargo.lock
+          ditto -c -k --keepParent macos/build/rustyfiles.app macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: macos-universal.zip
+          if-no-files-found: error
+  # Exercise the exact archive that will ship. A stalled system service can
+  # then be retried on a fresh runner without recompiling both architectures.
+  mac-test:
+    needs: mac
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.intel) && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-universal
       - name: Verify bundle and exercise native app
         timeout-minutes: 8
         run: |
           set -euo pipefail
-          app=macos/build/rustyfiles.app
+          ditto -x -k macos-universal.zip "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/rustyfiles.app"
           exe="$app/Contents/MacOS/RustyFiles"
           codesign --verify --strict "$app"
           lipo "$exe" -verify_arch arm64 x86_64
@@ -151,25 +172,26 @@ jobs:
           if kill -0 "$pid" 2>/dev/null; then
             tail -20 selftest.log
             sample "$pid" 2 -file sample.log && head -120 sample.log || true
+            # A fresh host can block in IconServices while drawing the first row.
+            launchctl list | grep -i iconservices || true
+            for service in iconservicesagent iconservicesd; do
+              if pgrep -x "$service" >/dev/null; then
+                sample "$service" 2 -file "$service.log" && head -90 "$service.log" || true
+              fi
+            done
           fi
           status=0
           wait "$pid" || status=$?
           cat selftest.log
           test "$status" -eq 0
           grep -q '^ALL PASSED' selftest.log
-          git diff --exit-code -- crates/rf-mac/Cargo.lock Cargo.lock
-          ditto -c -k --keepParent "$app" macos-universal.zip
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mac-view-proofs
+          overwrite: true
           path: ${{ runner.temp }}/proofs/*.png
           if-no-files-found: warn
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-universal
-          path: macos-universal.zip
-          if-no-files-found: error
   linux:
     needs: prepare
     runs-on: ubuntu-latest
@@ -181,7 +203,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked -p rf-linux --target x86_64-unknown-linux-gnu
   publish:
-    needs: [prepare, windows, mac, linux]
+    needs: [prepare, windows, mac, mac-test, linux]
     if: inputs.test_only != true
     runs-on: ubuntu-latest
     permissions:
