@@ -1,4 +1,6 @@
 import AppKit
+import QuickLookThumbnailing
+import UniformTypeIdentifiers
 
 /// Development aid (RF_SELFTEST): the file operation engine and its undo, run for real in a
 /// scratch folder, each step checked; prints PASS or FAIL lines and quits.
@@ -108,15 +110,40 @@ enum SelfTest {
         penTest()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rf-selftest-\(UUID().uuidString)")
-        if ProcessInfo.processInfo.environment["RF_CI"] != nil {
-            // A new runner starts without an icon cache. Launch the real system
-            // services before the timed file-operation checks use them.
+        guard ProcessInfo.processInfo.environment["RF_CI"] != nil else { return runChecks(root) }
+
+        // Finish launching AppKit before contacting IconServices. A synchronous
+        // icon request inside applicationDidFinishLaunching can stall the runner.
+        DispatchQueue.main.async {
             NSApp.activate(ignoringOtherApps: true)
-            for ext in ["txt", "png", "obj", "bin", "zip"] {
-                _ = NSWorkspace.shared.icon(forFileType: ext).tiffRepresentation
+            _ = NSWorkspace.shared.icon(for: .plainText)
+            // Start Quick Look on a separate image before the timed Tiles checks.
+            // The tests still have to load both versions of their own picture.
+            let sample = root.appendingPathComponent("startup.png")
+            do {
+                try fm.createDirectory(at: root, withIntermediateDirectories: true)
+                let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                try bitmap.representation(using: .png, properties: [:])!.write(to: sample)
+            } catch {
+                print("Could not prepare Quick Look: \(error)")
+                return runChecks(root)
             }
-            _ = NSWorkspace.shared.icon(forFile: "/").tiffRepresentation
+            let request = QLThumbnailGenerator.Request(fileAt: sample, size: CGSize(width: 96, height: 96),
+                                                        scale: 1, representationTypes: .thumbnail)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { _, error in
+                if let error { print("Quick Look startup: \(error)") }
+                DispatchQueue.main.async {
+                    try? FileManager.default.removeItem(at: sample)
+                    runChecks(root)
+                }
+            }
         }
+    }
+
+    private static func runChecks(_ root: URL) {
+        let fm = FileManager.default
         let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
         try? fm.createDirectory(at: a.appendingPathComponent("folder/inner"), withIntermediateDirectories: true)
         try? fm.createDirectory(at: b, withIntermediateDirectories: true)
