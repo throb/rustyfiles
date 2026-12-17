@@ -139,14 +139,14 @@ jobs:
           export RF_VIEW_PROOFS="$RUNNER_TEMP/proofs" RF_CI=1 RF_NOFERRY=1 NSUnbufferedIO=YES
           RF_SELFTEST=1 "$exe" | tee selftest.log
           grep -q '^ALL PASSED' selftest.log
+          git diff --exit-code -- crates/rf-mac/Cargo.lock Cargo.lock
+          ditto -c -k --keepParent "$app" macos-universal.zip
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mac-view-proofs
           path: ${{ runner.temp }}/proofs/*.png
           if-no-files-found: warn
-          git diff --exit-code -- crates/rf-mac/Cargo.lock Cargo.lock
-          ditto -c -k --keepParent "$app" macos-universal.zip
       - uses: actions/upload-artifact@v4
         with:
           name: macos-universal
