@@ -934,10 +934,39 @@ fn direct_web_url(query: &str) -> Option<String> {
     Some(url)
 }
 
+/// Resolve a complete drive path directly, even when it has not been indexed.
+fn direct_file_path(query: &str) -> Option<Item> {
+    let query = query.trim();
+    // Explorer copies paths in double quotes, and PowerShell can quote them either way.
+    let query = query.strip_prefix('"').and_then(|path| path.strip_suffix('"'))
+        .or_else(|| query.strip_prefix('\'').and_then(|path| path.strip_suffix('\'')))
+        .unwrap_or(query);
+    let path = Path::new(query);
+    // A popup has no current folder to resolve relative paths against. A pasted network share
+    // can stall on an offline server, so only drive paths are looked up here.
+    if !path.is_absolute() || !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
+        return None;
+    }
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return None;
+    }
+    Some(Item {
+        title: file_name(path),
+        detail: path.parent().map(|parent| parent.display().to_string()).unwrap_or_default(),
+        target: Target::Path { path: path.to_path_buf(), dir: metadata.is_dir() },
+        section: Section::Files,
+        score: 0,
+    })
+}
+
 /// Searches every source for `query` (blocks: run off the UI thread).
 fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool) -> Found {
     if let Some(url) = direct_web_url(query) {
         let item = Item { title: url.clone(), detail: t!("Tarayıcıda aç").to_string(), target: Target::Url { url }, section: Section::Web, score: 0 };
+        return Found { items: vec![item], index_building: false, index_off: false };
+    }
+    if let Some(item) = direct_file_path(query) {
         return Found { items: vec![item], index_building: false, index_off: false };
     }
     if fold(query.trim()).is_empty() {
@@ -1276,7 +1305,7 @@ pub fn toggle(cx: &mut App) {
         window_background: theme::window_material(search_background(backdrop, glassy, opaque)),
         ..Default::default()
     };
-    match cx.open_window(opts, move |window, cx| {
+    match cx.open_window_sync(opts, move |window, cx| {
         let hwnd = crate::look::window::hwnd_of(window);
         rf_win::window::set_dark_mode(hwnd, Palette::for_window(window).dark);
         if opaque {
@@ -1720,6 +1749,21 @@ fn list_height(max_h: f32, notes: f32, titles: usize) -> f32 {
     (max_h - 61. - 31. - notes).min(ROW_H * LIST_ROWS + TITLE_H * titles as f32).max(ROW_H * 2.)
 }
 
+/// Small rustyfiles mark shown in the HyperSearch box so users know which app owns the Alt+Space overlay (issue 2295).
+fn hypersearch_logo() -> Option<AnyElement> {
+    static LOGO: std::sync::OnceLock<Option<Arc<RenderImage>>> = std::sync::OnceLock::new();
+    let img = LOGO.get_or_init(|| crate::brand::small_logo_image(40)).clone()?;
+    Some(
+        div()
+            .id("qs-brand")
+            .flex_shrink_0()
+            .opacity(0.85)
+            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("rustyfiles HyperSearch").build(w, cx))
+            .child(gpui_kit::img(img).size(px(20.)).object_fit(ObjectFit::Contain))
+            .into_any_element(),
+    )
+}
+
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
@@ -1936,7 +1980,8 @@ impl Render for QuickSearch {
                                     d.child(crate::seasonal::frost_corners(corner, 0., p.dark))
                                 })
                                 .child(Icon::new(L::Search).size(px(20.)).text_color(p.text_secondary))
-                                .child(div().flex_1().text_lg().child(crate::text_menu::input(&self.input).appearance(false))),
+                                .child(div().flex_1().text_lg().child(crate::text_menu::input(&self.input).appearance(false)))
+                                .children(hypersearch_logo()),
                         )
                         .when(n > 0 || self.index_building, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
                         .when(self.index_building, |d| {
@@ -2085,6 +2130,36 @@ mod tests {
             "other":{"type":"folder","children":[]},"synced":{"type":"folder","children":[]}},"version":1}"#;
         let b = parse_bookmarks(json);
         assert_eq!(b, vec![Bookmark { name: "GitHub".into(), url: "https://github.com/".into() }, Bookmark { name: "https://docs.rs/".into(), url: "https://docs.rs/".into() }]);
+    }
+
+    #[test]
+    fn pasted_file_and_folder_paths_find_the_exact_target_without_an_index() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let folder = std::env::temp_dir().join(format!("rustyfiles path test {} {stamp}", std::process::id()));
+        let file = folder.join("sample image.png");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&file, []).unwrap();
+
+        let look_up = |path: &std::path::Path, dir| {
+            let path_text = path.display();
+            [path_text.to_string(), format!("  \"{path_text}\"  "), format!("'{path_text}'")]
+                .map(|query| (search(&query, WebSearch::Google, false, false, false), path.to_path_buf(), dir))
+        };
+        let results = look_up(&file, false).into_iter().chain(look_up(&folder, true));
+        let missing = super::direct_file_path(&folder.join("missing.png").display().to_string());
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+
+        for (found, path, dir) in results {
+            assert_eq!(found.items.len(), 1);
+            assert_eq!(found.items[0].section, Section::Files);
+            assert_eq!(found.items[0].target, Target::Path { path, dir });
+            assert!(!found.index_building && !found.index_off);
+        }
+        assert!(missing.is_none());
+        assert!(super::direct_file_path(r"sample image.png").is_none());
+        assert!(super::direct_file_path(r"C:sample image.png").is_none());
     }
 
     #[test]

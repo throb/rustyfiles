@@ -97,6 +97,7 @@ impl LeftIsland {
             custom_icon: None,
             icon_timer_armed: false,
         };
+        me.sync_hover_grow(cx);
         me.set_weather_source(city, location, cx);
         me
     }
@@ -153,10 +154,16 @@ impl LeftIsland {
         self.t0.elapsed().as_millis() as u64
     }
 
+    fn sync_hover_grow(&mut self, cx: &App) {
+        let grow = cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_magnify != crate::settings::DockMagnify::Off);
+        self.button.set_hover_grow(grow, self.now_ms(), crate::settings::animations());
+    }
+
     /// Where the pointer is now relative to the logo (told by the probe in `render` on every mouse move and when the pointer leaves
     /// the window). The toolkit's own hover callback is not used: it reports the pointer as gone on the first mouse move while a
     /// button is down on the element, even one pixel inside it, which would end the press before the button comes up.
     fn logo_pointer(&mut self, inside: bool, cx: &mut Context<Self>) {
+        self.sync_hover_grow(cx);
         if inside == self.button.is_hovered() {
             return;
         }
@@ -406,6 +413,16 @@ fn pointer_probe(me: Entity<LeftIsland>, bounds: Bounds<Pixels>, window: &mut Wi
     });
 }
 
+/// Whether a click is a primary activation (a left mouse click, a key, or a touch that was not held): GPUI's `on_click`
+/// delivers non-left mouse clicks too, so controls that also handle a right click must ignore them (issue 3470).
+fn is_left_click(ev: &ClickEvent) -> bool {
+    match ev {
+        ClickEvent::Mouse(click) => click.down.button == MouseButton::Left && click.up.button == MouseButton::Left,
+        ClickEvent::Keyboard(_) => true,
+        ClickEvent::Touch(click) => !click.long_press,
+    }
+}
+
 /// What a click on the Start button does on `mon`'s dock: our Start panel opens or closes, or (ours switched off) Windows' Start,
 /// by the Windows key. The screen's bottom-left corner does the same (`corners.rs`).
 pub(super) fn press_start(mon: MonId, cx: &mut App) {
@@ -472,6 +489,7 @@ impl Render for LeftIsland {
         let secondary = pal.text_secondary().hsla();
 
         // the Start button: the plate, the logo's size and whether more frames are needed all come from its states at this moment
+        self.sync_hover_grow(cx);
         let now = self.now_ms();
         let frames = self.button.frames(now);
         if self.button.moving(now) {
@@ -551,8 +569,13 @@ impl Render for LeftIsland {
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(true, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(false, cx)))
-            // the user's click is the only thing that ever sends the Windows key (and only when our own Start is switched off)
-            .on_click(move |_, _, cx| press_start(mon, cx));
+            // the user's click is the only thing that ever sends the Windows key (and only when our own Start is switched off);
+            // right-clicking the logo opens `sys_menu` above, so ignore non-left clicks here (issue 3470)
+            .on_click(move |ev, _, cx| {
+                if is_left_click(ev) {
+                    press_start(mon, cx);
+                }
+            });
 
         // on a narrow secondary monitor the field is a button: the search picture alone; the setting can make it a button anywhere, or
         // hide it (`plan::shown_search`)
@@ -598,7 +621,10 @@ impl Render for LeftIsland {
                 })
             })
             .when(!field_hidden, |d| {
-                d.on_click(move |_, _, cx| {
+                d.on_click(move |ev, _, cx| {
+                    if !is_left_click(ev) {
+                        return;
+                    }
                     // (HyperSearch when the setting says so: issue 41)
                     if own_start(cx) && !cx.global::<crate::settings::Settings>().dock_search_hypersearch {
                         super::panel::toggle_start_on(mon, cx);
@@ -709,7 +735,26 @@ impl Render for LeftIsland {
 
 #[cfg(test)]
 mod tests {
-    use super::{WeatherPicture, island_width, pin_boxes_from, picture_icon, width_to_report};
+    use super::{WeatherPicture, is_left_click, island_width, pin_boxes_from, picture_icon, width_to_report};
+
+    #[test]
+    fn only_primary_clicks_activate_start_and_search() {
+        use gpui_kit::{ClickEvent, KeyboardClickEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, TouchClickEvent};
+        let mouse = |down, up| {
+            ClickEvent::Mouse(MouseClickEvent {
+                down: MouseDownEvent { button: down, ..Default::default() },
+                up: MouseUpEvent { button: up, ..Default::default() },
+            })
+        };
+        assert!(is_left_click(&mouse(MouseButton::Left, MouseButton::Left)));
+        assert!(!is_left_click(&mouse(MouseButton::Right, MouseButton::Right)));
+        assert!(!is_left_click(&mouse(MouseButton::Left, MouseButton::Right)));
+        assert!(!is_left_click(&mouse(MouseButton::Right, MouseButton::Left)));
+        assert!(!is_left_click(&mouse(MouseButton::Middle, MouseButton::Middle)));
+        assert!(is_left_click(&ClickEvent::Keyboard(KeyboardClickEvent::default())));
+        assert!(is_left_click(&ClickEvent::Touch(TouchClickEvent { long_press: false, ..Default::default() })));
+        assert!(!is_left_click(&ClickEvent::Touch(TouchClickEvent { long_press: true, ..Default::default() })));
+    }
 
     /// The width is told whenever the content needs a different one, also while the Start panel is grown out of the island: the row stays
     /// as it is and nothing of the panel stands under the island's window any more (the gear and the power button moved to the header).

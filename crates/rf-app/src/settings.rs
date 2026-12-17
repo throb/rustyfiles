@@ -624,6 +624,8 @@ pub enum ArchiveOpen {
     Here,
     NewTab,
     NewWindow,
+    /// In the second pane of the split view (discussion 3003): the archive on the right, the folder the user was in on the left.
+    OtherPane,
 }
 
 /// What a drag without Ctrl or Shift does to files (issue 466).
@@ -911,8 +913,8 @@ pub enum WebSearch {
 /// setting is Auto: under Auto a card that another program keeps busy (a video render) makes the renderer build a software device and
 /// move the islands to it, which costs seconds of CPU for windows that are a few hundred pixels wide. A user who chose the software
 /// renderer on purpose keeps it.
-pub(crate) fn renderer_mode(pref: RendererPref, dock: bool) -> gpui_windows::hybrid::RendererMode {
-    use gpui_windows::hybrid::RendererMode;
+pub(crate) fn renderer_mode(pref: RendererPref, dock: bool) -> gpui_platform_windows::hybrid::RendererMode {
+    use gpui_platform_windows::hybrid::RendererMode;
     match pref {
         RendererPref::Auto if dock => RendererMode::Gpu,
         RendererPref::Auto => RendererMode::Auto,
@@ -921,6 +923,7 @@ pub(crate) fn renderer_mode(pref: RendererPref, dock: bool) -> gpui_windows::hyb
     }
 }
 
+/// How the interface is drawn: Auto moves to the CPU while the graphics card is busy and back, Gpu and Cpu stay where they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RendererPref {
@@ -928,6 +931,32 @@ pub enum RendererPref {
     Auto,
     Gpu,
     Cpu,
+}
+
+/// What `RUSTYFILES_RENDERER` (`auto`, `gpu`, `cpu`: a try or a debugging run) says, if it is set to one of them.
+fn env_renderer_pref() -> Option<RendererPref> {
+    match std::env::var("RUSTYFILES_RENDERER").ok()?.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(RendererPref::Auto),
+        "gpu" => Some(RendererPref::Gpu),
+        "cpu" => Some(RendererPref::Cpu),
+        _ => None,
+    }
+}
+
+/// What the settings file text says about the renderer (`renderer = "cpu"`), Auto where it says nothing or something else.
+fn text_renderer_pref(text: &str) -> RendererPref {
+    match toml::from_str::<toml::Table>(text).ok().and_then(|t| t.get("renderer").and_then(|v| v.as_str()).map(str::to_owned)).as_deref() {
+        Some("gpu") => RendererPref::Gpu,
+        Some("cpu") => RendererPref::Cpu,
+        _ => RendererPref::Auto,
+    }
+}
+
+/// The mode to start in: `RUSTYFILES_RENDERER`, else the setting. Asked before the platform starts (the first window's device is
+/// made by it), so it reads the file itself, and only for that one key.
+pub fn start_renderer_mode(dock: bool) -> gpui_platform_windows::hybrid::RendererMode {
+    let pref = env_renderer_pref().unwrap_or_else(|| path().and_then(|p| std::fs::read_to_string(p).ok()).map_or(RendererPref::Auto, |t| text_renderer_pref(&t)));
+    renderer_mode(pref, dock)
 }
 
 fn is_true(b: &bool) -> bool {
@@ -1696,6 +1725,8 @@ pub struct Settings {
     /// The Windows Terminal profile "Open in Terminal" opens (its GUID, or its name for one without), when `terminal_path` is
     /// Windows Terminal; empty: Windows Terminal's own default profile.
     pub terminal_profile: String,
+    /// Windows Terminal's arguments written by hand ("Custom…" in its menu), in place of a profile; empty: none.
+    pub terminal_arguments: String,
     /// The program "Edit" (F4) opens files with: empty is Notepad (Discord, 2026-11-23: "select an alternative editor (e.g. Sublime
     /// Text, Notepad++, VS Code)").
     pub text_editor_path: String,
@@ -1820,8 +1851,9 @@ pub struct Settings {
     /// With a dock on every monitor: the Start button is on the main screen's dock only, and Start (its button, the Windows key, the
     /// corner, a search) always opens there (off; issue 907, as Windows' taskbar can be set).
     pub dock_start_main_only: bool,
-    /// A published calendar's address (iCal: Google Calendar's "secret address in iCal format", Outlook's or Apple's published link):
-    /// its events are shown in the Dock's calendar, read-only (empty: none, and nothing is fetched). A secret: never logged.
+    /// Published calendar addresses (iCal: Google Calendar's "secret address in iCal format", Outlook's or Apple's published link),
+    /// one per line: their events are shown together in the Dock's calendar, read-only (empty: none, and nothing is fetched). Secrets:
+    /// never logged.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dock_calendar_url: String,
     /// With auto-hide on: how long the pointer has to stay at the screen's edge before the dock comes up, in tens of milliseconds
@@ -1877,6 +1909,9 @@ pub struct Settings {
     pub dock_show_task_manager: bool,
     /// A line between the pinned apps and the running ones that are not pinned (off; the same request).
     pub dock_running_divider: bool,
+    /// The apps used last, when they are neither pinned nor running, stand after the running apps behind a line of their own, as the
+    /// macOS Dock keeps them (off; `rf_win::dock::recents`). Which apps ran is kept in `dock-recents.json` only while this is on.
+    pub dock_recent_apps: bool,
     /// In our Alt+Tab switcher the card under the pointer becomes the selection, and letting go of Alt goes to it (off: the pointer
     /// only lights a card, the keys keep the selection). Both ways were asked for on Discord: a hand resting on the mouse took the
     /// selection from the keys (2026-12-04, 2026-12-06), and pointing at a card was how others chose (2026-12-07).
@@ -1950,6 +1985,10 @@ pub struct Settings {
     /// The Start panel shows "Önerilenler" (the documents opened most recently) under the pinned apps (on). Off: the section is not
     /// drawn and the pinned grid takes its room.
     pub dock_start_recommended: bool,
+    /// Skip the confirmation step when choosing Restart or Shut down from the Start panel or Dock power menu (issue 3196). Off by
+    /// default so nobody loses unsaved work by accident.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dock_power_skip_confirmation: bool,
     /// Show pinned apps and the alphabetical list together when Start opens.
     pub dock_start_app_overview: bool,
     /// The Start panel grows out of the left island: the island's glass widens upwards into the panel and shrinks back into the island
@@ -2152,7 +2191,6 @@ impl Default for Settings {
             preview_width: 300.,
             preview_position: rf_core::previewpane::PreviewPos::Right,
             preview_height: rf_core::previewpane::BOTTOM_DEFAULT_H,
-            renderer: RendererPref::Auto,
             restore_session: true,
             session_tabs: Vec::new(),
             session_panes: Vec::new(),
@@ -2332,6 +2370,7 @@ impl Default for Settings {
             preview_details: true,
             preview_autoplay_video: false,
             preview_narrow_mode: NarrowPreviewMode::Hide,
+            renderer: RendererPref::Auto,
             type_to_filter: false,
             filter_arrow_navigation: false,
             type_to_search: false,
@@ -2398,6 +2437,7 @@ impl Default for Settings {
             ide_path: String::new(),
             terminal_path: String::new(),
             terminal_profile: String::new(),
+            terminal_arguments: String::new(),
             text_editor_path: String::new(),
             git_path: String::new(),
             git_integration: true,
@@ -2465,6 +2505,7 @@ impl Default for Settings {
             dock_hide_downloads: false,
             dock_show_task_manager: false,
             dock_running_divider: false,
+            dock_recent_apps: false,
             dock_switcher_hover_selects: false,
             dock_switcher_glass: true,
             dock_app_badges: false,
@@ -2492,6 +2533,7 @@ impl Default for Settings {
             dock_compact_when_thin: false,
             dock_window_titles: false,
             dock_start_recommended: true,
+            dock_power_skip_confirmation: false,
             dock_start_app_overview: false,
             // on: the Start panel grows out of the island; the switch on the Dock page turns it off
             dock_start_grow: true,
@@ -3094,6 +3136,13 @@ impl Settings {
         Self::parse_lenient(text)
     }
 
+    /// Chooses the terminal. The profile and the arguments of the one chosen before go with it.
+    pub(crate) fn choose_terminal(&mut self, program: String) {
+        self.terminal_path = program;
+        self.terminal_profile.clear();
+        self.terminal_arguments.clear();
+    }
+
     pub(crate) fn apply_side_effects(&self) {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
@@ -3104,7 +3153,7 @@ impl Settings {
         crate::quick_search::set_file_search_options(self.show_hidden, self.quick_search_file_limit());
         rf_win::openrules::set(self.open_rules.clone());
         rf_win::openrules::set_open_alone(self.open_packaged_alone);
-        rf_win::shell::set_terminal(&self.terminal_path, &self.terminal_profile);
+        rf_win::shell::set_terminal(&self.terminal_path, &self.terminal_profile, argument_list(&self.terminal_arguments));
         rf_win::git_program::set(&self.git_path);
         rf_win::drives::set_hidden(rf_win::drives::mask_of_letters(&self.hidden_drives));
         // (a text that is no colour is no colour: Windows' accent)
@@ -3157,7 +3206,7 @@ impl Settings {
             rf_win::glass::set_tint_opacity_override(self.dock_opacity.map(|v| f32::from(v.min(100)) / 100.0));
         }
         rf_win::glass::set_freeze_when_behind(self.hg_freeze_behind);
-        gpui_windows::SMOOTH_SCROLL.store(self.smooth_scroll, Ordering::Relaxed);
+        gpui_platform_windows::SMOOTH_SCROLL.store(self.smooth_scroll, Ordering::Relaxed);
         WINDOWS_FILE_EXPLORER_THEME.store(self.windows_file_explorer_theme, Ordering::Relaxed);
         COMPACT_WINDOW.store(self.compact_window, Ordering::Relaxed);
         COMPACT_ITEMS.store(self.compact_items, Ordering::Relaxed);
@@ -3179,7 +3228,7 @@ impl Settings {
         rf_win::menu_theme::set_wanted(wanted_dark);
         // every GPUI window's frame and material from its first frame: a light app on a dark Windows opened its menus black and kept
         // them dark-tinted
-        gpui_windows::set_frame_dark(wanted_dark);
+        gpui_platform_windows::set_frame_dark(wanted_dark);
         THEME.store(
             match self.theme {
                 ThemePref::System => 0,
@@ -3195,9 +3244,11 @@ impl Settings {
             IconThemePref::Windows | IconThemePref::Legacy => 0,
         }, Ordering::Relaxed);
         *ICON_PACK.get_or_init(|| parking_lot::RwLock::new(String::new())).write() = self.icon_theme_pack.clone();
-        // An explicit RUSTYFILES_RENDERER env var wins (debugging).
+        // the card's busy-then-CPU move of Auto is the window layer's policy, and it is off until asked; a chosen Gpu or Cpu is applied now
+        // (the interface moves within half a second), an explicit RUSTYFILES_RENDERER wins (debugging)
+        gpui_platform_windows::hybrid::set_auto_policy(true);
         if std::env::var_os("RUSTYFILES_RENDERER").is_none() {
-            gpui_windows::hybrid::set_mode(renderer_mode(self.renderer, crate::background::DOCK_PROCESS.load(Ordering::Relaxed)));
+            gpui_platform_windows::hybrid::set_mode(renderer_mode(self.renderer, crate::background::DOCK_PROCESS.load(Ordering::Relaxed)));
         }
     }
 
@@ -3472,9 +3523,19 @@ mod tests {
     }
 
     #[test]
+    fn the_start_reads_the_renderer_from_the_settings_text() {
+        use super::{RendererPref as P, text_renderer_pref};
+        assert_eq!(text_renderer_pref("renderer = \"cpu\"\nlanguage = \"tr\"\n"), P::Cpu);
+        assert_eq!(text_renderer_pref("renderer = \"gpu\"\n"), P::Gpu);
+        assert_eq!(text_renderer_pref("renderer = \"auto\"\n"), P::Auto);
+        assert_eq!(text_renderer_pref("language = \"tr\"\n"), P::Auto);
+        assert_eq!(text_renderer_pref("not toml {{{"), P::Auto);
+    }
+
+    #[test]
     fn the_dock_stays_on_the_graphics_card_unless_the_user_chose_the_software_renderer() {
         use super::{RendererPref as P, renderer_mode};
-        use gpui_windows::hybrid::RendererMode as M;
+        use gpui_platform_windows::hybrid::RendererMode as M;
         assert_eq!(renderer_mode(P::Auto, false), M::Auto, "the file manager keeps the automatic switch");
         assert_eq!(renderer_mode(P::Auto, true), M::Gpu, "the dock never builds a software device on its own");
         assert_eq!(renderer_mode(P::Cpu, true), M::Cpu, "a choice made on purpose is kept");
@@ -3552,7 +3613,7 @@ mod tests {
         assert_eq!(s.default_view, super::DefaultView::Grid);
     }
 
-    use super::{Settings, SidebarRecyclePlace, ThemePref};
+    use super::{ArchiveOpen, Settings, SidebarRecyclePlace, ThemePref};
 
     #[test]
     fn dock_hide_places_migrates_and_independent_switches_roundtrip() {
@@ -3642,6 +3703,24 @@ mod tests {
 
         let explicit_off = Settings::parse_migrated("hide_tray_icon = false\n").unwrap();
         assert!(!explicit_off.hide_tray_icon);
+    }
+
+    #[test]
+    fn dock_power_skip_confirmation_defaults_off_and_persists_across_roundtrip() {
+        let def = Settings::default();
+        assert!(!def.dock_power_skip_confirmation);
+        let default_toml = toml::to_string_pretty(&def).unwrap();
+        assert!(!default_toml.contains("dock_power_skip_confirmation"), "default settings must not gain dock_power_skip_confirmation key");
+
+        let skipped = Settings { dock_power_skip_confirmation: true, ..def };
+        let text = toml::to_string_pretty(&skipped).unwrap();
+        assert!(text.contains("dock_power_skip_confirmation = true"), "{text}");
+        let back = Settings::parse_migrated(&text).unwrap();
+        assert!(back.dock_power_skip_confirmation);
+
+        let explicit_off = Settings::parse_migrated("dock_power_skip_confirmation = false\n").unwrap();
+        assert!(!explicit_off.dock_power_skip_confirmation);
+        assert!(!Settings::parse_lenient("dock_power_skip_confirmation = \"yes\"\n").unwrap().dock_power_skip_confirmation, "a wrong value falls back to off");
     }
 
     #[test]
@@ -3749,6 +3828,21 @@ show_hidden = true").unwrap();
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(!old.double_click_closes_tab);
     }
+
+    #[test]
+    fn archives_open_here_unless_the_user_chose_otherwise() {
+        assert_eq!(Settings::default().archives_open_in, ArchiveOpen::Here, "a settings file written before the other pane existed opens archives as it did");
+        // every choice survives the file, and the new one reads back from a name an older build never wrote
+        for (json, choice) in [
+            ("\"here\"", ArchiveOpen::Here),
+            ("\"new_tab\"", ArchiveOpen::NewTab),
+            ("\"new_window\"", ArchiveOpen::NewWindow),
+            ("\"other_pane\"", ArchiveOpen::OtherPane),
+        ] {
+            assert_eq!(serde_json::from_str::<ArchiveOpen>(json).unwrap(), choice);
+            assert_eq!(serde_json::to_string(&choice).unwrap(), json);
+        }
+    }
 }
 
 /// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\rustyfiles`,
@@ -3774,6 +3868,17 @@ pub fn app_dir() -> Option<std::path::PathBuf> {
         return Some(d);
     }
     dirs::config_dir().map(|d| d.join("rustyfiles"))
+}
+
+/// Arguments typed as one text, as the list a program gets (the toolbar commands' reading). An empty list for a text Windows cannot read.
+pub(crate) fn argument_list(text: &str) -> Vec<String> {
+    match crate::program_launch::split_arguments(text) {
+        Ok(args) => args.into_iter().map(|arg| arg.to_string_lossy().into_owned()).collect(),
+        Err(e) => {
+            log::warn!("arguments {text:?}: {e:#}");
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4305,6 +4410,17 @@ dock_own_notifications = 3
         let removed = Settings::parse_lenient("dock_maximized_backdrop = \"always_bar\"\nshow_hidden = true\n").unwrap();
         assert_eq!(removed.dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
         assert!(removed.show_hidden);
+    }
+
+    #[test]
+    fn one_or_many_calendar_addresses_load_and_round_trip() {
+        assert!(Settings::default().dock_calendar_url.is_empty());
+        let old = Settings::parse_lenient("dock_calendar_url = \"https://a.example/a.ics\"\n").unwrap();
+        assert_eq!(old.dock_calendar_url, "https://a.example/a.ics", "an address saved before several feeds stays as it was");
+        let many = "https://a.example/a.ics\nhttps://b.example/b.ics\n";
+        let s = Settings { dock_calendar_url: many.into(), ..Default::default() };
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.dock_calendar_url, many);
     }
 
     #[test]
