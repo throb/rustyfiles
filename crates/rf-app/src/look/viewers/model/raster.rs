@@ -1,6 +1,6 @@
 //! A bounded, orthographic depth buffer. Only one render can run per preview.
 use super::mesh::{Mesh, Point};
-use rf_win::thumbs::Bgra;
+use super::Bgra;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Camera {

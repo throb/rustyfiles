@@ -12,9 +12,63 @@ enum SelfTest {
     }
 
     private static func finish(_ root: URL) {
+        if failures == 0 { return mediaTest(root) }
+        report(root)
+    }
+
+    private static func report(_ root: URL) {
         try? FileManager.default.removeItem(at: root)
         print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    private static func mediaTest(_ root: URL) {
+        let dir = root.appendingPathComponent("media/one/two/three")
+        let name = "long_shot_name_v001.01001.png"
+        let first = dir.appendingPathComponent(name)
+        let object = dir.appendingPathComponent("triangle.obj")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let png = bitmap.representation(using: .png, properties: [:])!
+            try png.write(to: first)
+            try png.write(to: dir.appendingPathComponent("long_shot_name_v001.01003.png"))
+            try "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".write(to: object, atomically: true, encoding: .utf8)
+            let folder = try Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: true, showHidden: false)
+            let grouped = folder.groupSequences()
+            check(grouped[name] == "⚠ long_shot_name_v001.[01001, 01003].png" && folder.count() == 2, "sequence labels and gaps")
+            check(scanFrames(path: first.path)?.missing == "01002", "sequence transport skips gaps")
+        } catch { check(false, "media fixtures \(error)"); report(root); return }
+        let saved = AppSettings.groupSequences
+        AppSettings.groupSequences = true
+        let wc = AppDelegate.shared.openWindow(at: dir)
+        let a = MediaPreview(url: first), b = MediaPreview(url: object)
+        var gotFrame = false, gotMesh = false
+        a.onImage = { gotFrame = true }
+        b.onImage = { gotMesh = true }
+        let deadline = Date().addingTimeInterval(15)
+        @MainActor func poll() {
+            if wc.list.folder?.count() == 2 && gotFrame && gotMesh || Date() > deadline {
+                check(gotFrame && gotMesh, "decode a frame and rasterize a mesh in AppKit")
+                for mode: ViewMode in [.details, .list, .cards, .tiles, .columns] {
+                    wc.list.setViewMode(mode)
+                    wc.window?.contentView?.layoutSubtreeIfNeeded()
+                    check(wc.list.folder?.count() == 2, "grouped rows in \(mode)")
+                }
+                check(wc.list.millerLeft.count > 2, "columns reach past the last two ancestors")
+                wc.close()
+                AppSettings.groupSequences = saved
+                report(root)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now()+0.1) { poll() }
+            }
+        }
+        withExtendedLifetime((a,b)) {
+            wc.window?.contentView?.addSubview(a)
+            wc.window?.contentView?.addSubview(b)
+            poll()
+        }
     }
 
     static func run() {

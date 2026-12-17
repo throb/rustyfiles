@@ -2,16 +2,22 @@
 mod mesh;
 mod fbx;
 mod gltf;
-mod raster;
+pub(crate) mod raster;
 mod ogawa;
 #[cfg(test)]
 mod tests;
 
 use std::{io::Read, path::Path, sync::Arc};
+#[cfg(not(target_os = "macos"))]
 use gpui_kit::{component::{h_flex, v_flex, Icon}, assets::IconName as L, *};
+#[cfg(not(target_os = "macos"))]
 use crate::{look::viewer::{Prepared, Probe, Viewer}, t};
+#[cfg(not(target_os = "macos"))]
 use rf_win::thumbs::Bgra;
+#[cfg(not(target_os = "macos"))]
 use super::image::render_image_owned;
+#[cfg(target_os = "macos")]
+use crate::Bgra;
 use mesh::Mesh;
 use raster::Camera;
 
@@ -35,9 +41,9 @@ fn thumbnail(data: &[u8]) -> Option<Bgra> {
     None
 }
 
-enum Asset { Geometry(Mesh), Picture(Bgra) }
+pub(crate) enum Asset { Geometry(Mesh), Picture(Bgra) }
 
-fn read(path: &Path, ext: &str) -> anyhow::Result<Asset> {
+pub(crate) fn read(path: &Path, ext: &str) -> anyhow::Result<Asset> {
     use std::io::{BufRead, BufReader};
     let mut input = BufReader::new(std::fs::File::open(path)?);
     let mut bytes = Vec::new();
@@ -58,9 +64,11 @@ fn read(path: &Path, ext: &str) -> anyhow::Result<Asset> {
     Ok(Asset::Geometry(Mesh::read(path,ext,&bytes)?))
 }
 
+#[cfg(not(target_os = "macos"))]
 #[derive(Default)]
 pub struct ModelViewer(Option<Entity<Model>>);
 
+#[cfg(not(target_os = "macos"))]
 impl Viewer for ModelViewer {
     fn name(&self) -> &'static str { "model" }
     fn priority(&self) -> i32 { 2 }
@@ -106,6 +114,7 @@ impl Viewer for ModelViewer {
 }
 
 #[derive(Default)]
+#[cfg(not(target_os = "macos"))]
 struct Model {
     status: String,
     mesh: Option<Arc<Mesh>>,
@@ -115,6 +124,7 @@ struct Model {
     image: Option<Arc<RenderImage>>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Model {
     fn draw(&mut self, cx: &mut Context<Self>) {
         if self.busy { return; }
@@ -136,6 +146,7 @@ impl Model {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Render for Model {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut scene = div().id("geometry").w_full().flex_1().min_h_0().flex().items_center().justify_center()

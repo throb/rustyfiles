@@ -138,6 +138,10 @@ enum SettingsContent {
             return [
                 .section(String(localized: "View")),
                 .card(
+                    title: String(localized: "Group image sequences"), detail: String(localized: "Show numbered images together. File operations apply to the first frame."),
+                    icon: "eye",
+                    control: .toggle(get: { AppSettings.groupSequences }, set: { AppSettings.groupSequences = $0 })),
+                .card(
                     title: String(localized: "Show hidden items"), detail: String(localized: "Items whose name starts with a dot, and items hidden with “chflags hidden”."),
                     icon: "eye-off",
                     control: .toggle(get: { AppSettings.showHidden }, set: { AppSettings.showHidden = $0 })),

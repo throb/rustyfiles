@@ -178,6 +178,11 @@ enum AppSettings {
 
     // MARK: Files and folders
 
+    static var groupSequences: Bool {
+        get { bool("groupSequences", false) }
+        set { set(newValue, "groupSequences") }
+    }
+
     static var showHidden: Bool {
         get { bool("showHidden", false) }
         set { set(newValue, "showHidden") }
