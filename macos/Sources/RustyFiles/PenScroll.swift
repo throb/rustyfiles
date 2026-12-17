@@ -37,8 +37,12 @@ final class PenScroll {
             guard AppSettings.penScroll, let window = event.window,
                   let root = window.contentView, let hit = root.hitTest(root.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow),
                   let pane = (hit as? NSScrollView) ?? hit.enclosingScrollView else { return event }
-            let outer = pane.superview?.enclosingScrollView
-            let strip = outer?.identifier?.rawValue == "folder-path-scroll" ? outer : pane
+            let strip: NSScrollView
+            if let outer = pane.superview?.enclosingScrollView, outer.identifier?.rawValue == "folder-path-scroll" {
+                strip = outer
+            } else {
+                strip = pane
+            }
             guard pane.documentVisibleRect.height < (pane.documentView?.bounds.height ?? 0)
                     || strip.documentVisibleRect.width < (strip.documentView?.bounds.width ?? 0) else { return event }
             vertical = pane
