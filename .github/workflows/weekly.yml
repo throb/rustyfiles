@@ -4,6 +4,10 @@ on:
     - cron: '17 8 * * 0'
   workflow_dispatch:
     inputs:
+      intel:
+        type: boolean
+        default: false
+        description: Run the universal Mac build on Intel
       test_only:
         type: boolean
         default: false
@@ -11,7 +15,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: weekly-desktop
+  group: weekly-desktop-${{ inputs.test_only || false }}
   cancel-in-progress: false
 env:
   RF_WEEKLY: '1'
@@ -43,6 +47,9 @@ jobs:
           git grep -q model_fbx_and_usd_geometry -- crates/rf-app/src/look/viewers/model/tests.rs
           git grep -q RF_WEEKLY -- crates/rf-app/src/installer.rs
           git grep -q RF_WEEKLY -- crates/rf-mac/src/updates.rs
+          git grep -q MediaPreview -- macos/Sources/RustyFiles/PreviewPane.swift
+          git grep -q layoutPath -- macos/Sources/RustyFiles/FileListController.swift
+          git grep -q mediaTest -- macos/Sources/RustyFiles/SelfTest.swift
           git push --atomic origin "$upstream:refs/heads/main" HEAD:refs/heads/throb/testing
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   windows:
@@ -88,7 +95,7 @@ jobs:
           if-no-files-found: error
   mac:
     needs: prepare
-    runs-on: macos-26
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
