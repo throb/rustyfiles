@@ -1,0 +1,159 @@
+name: Weekly desktop
+on:
+  schedule:
+    - cron: '17 8 * * 0'
+  workflow_dispatch:
+    inputs:
+      test_only:
+        type: boolean
+        default: false
+        description: Skip publishing
+permissions:
+  contents: read
+concurrency:
+  group: weekly-desktop
+  cancel-in-progress: false
+env:
+  RF_WEEKLY: '1'
+  CARGO_TERM_COLOR: never
+jobs:
+  prepare:
+    if: github.repository == 'throb/rustyfiles' && github.ref == 'refs/heads/throb/weekly'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.merge.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: throb/testing
+          fetch-depth: 0
+      - id: merge
+        run: |
+          set -euo pipefail
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git fetch --no-tags https://github.com/gelenmedya/rustyfiles.git refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          git merge-base --is-ancestor origin/main "$upstream"
+          git merge --no-edit "$upstream"
+          git grep -q grouped_sequences_keep_their_full_name_and_frame_range -- crates/rf-app/src/folder_view.rs
+          git grep -q all_parent_columns_stay_in_path_order -- crates/rf-app/src/folder_view.rs
+          git grep -q model_fbx_and_usd_geometry -- crates/rf-app/src/look/viewers/model/tests.rs
+          git grep -q RF_WEEKLY -- crates/rf-app/src/installer.rs
+          git grep -q RF_WEEKLY -- crates/rf-mac/src/updates.rs
+          git push --atomic origin "$upstream:refs/heads/main" HEAD:refs/heads/throb/testing
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  windows:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [tests, x64, arm64]
+    runs-on: windows-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: weekly-${{ matrix.task }}
+      - if: matrix.task == 'tests'
+        run: cargo test --workspace --locked
+        env:
+          RUSTYFILES_CONFIG_DIR: ${{ runner.temp }}\rf-tests
+          RUSTYFILES_MULTI_INSTANCE: '1'
+      - if: matrix.task != 'tests'
+        run: |
+          $target = if ('${{ matrix.task }}' -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+          cargo build --release --locked --target $target -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mkdir package
+          foreach ($name in 'rustyfiles.exe','directlook.exe','rustyfiles_dialog.dll','rustyfiles-shellguard.exe','rustyfiles-elevated.exe','rustyfiles-launcher.exe') {
+            Copy-Item "target\$target\release\$name" package -ErrorAction Stop
+          }
+          Copy-Item LICENSE package
+          Compress-Archive package\* windows-${{ matrix.task }}.zip
+      - if: matrix.task != 'tests'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.task }}
+          path: windows-*.zip
+          if-no-files-found: error
+  mac:
+    needs: prepare
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/rf-mac -> ../../target/mac
+      - run: cargo test --locked --manifest-path crates/rf-mac/Cargo.toml --target-dir target/mac --release --lib
+      - run: RF_UNIVERSAL=1 bash macos/build.sh release
+      - name: Verify bundle and exercise native app
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          app=macos/build/rustyfiles.app
+          exe="$app/Contents/MacOS/RustyFiles"
+          codesign --verify --strict "$app"
+          lipo "$exe" -verify_arch arm64 x86_64
+          RF_SELFTEST=1 "$exe" | tee selftest.log
+          grep -q '^ALL PASSED' selftest.log
+          git diff --exit-code -- crates/rf-mac/Cargo.lock Cargo.lock
+          ditto -c -k --keepParent "$app" macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: macos-universal.zip
+          if-no-files-found: error
+  linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked -p rf-linux --target x86_64-unknown-linux-gnu
+  publish:
+    needs: [prepare, windows, mac, linux]
+    if: inputs.test_only != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$(git rev-parse origin/throb/testing)"
+          tag=weekly-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT
+          sha256sum windows-x64.zip windows-arm64.zip macos-universal.zip > SHA256SUMS
+          gh release create "$tag" --draft --target "$sha" --title "Weekly $(date -u +%F) · ${sha:0:8}" --notes "Tested commit $sha. macOS 26+ universal, ad-hoc signed. Windows x64 and ARM64." *.zip SHA256SUMS
+          git push origin HEAD:refs/heads/throb/stable
+          gh release edit "$tag" --draft=false --latest
