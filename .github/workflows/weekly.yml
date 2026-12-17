@@ -106,7 +106,10 @@ jobs:
   mac:
     needs: prepare
     runs-on: ${{ (github.event_name == 'schedule' || inputs.intel) && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 90
+    # Cold Intel runners can spend over 90 minutes compiling the two slices.
+    timeout-minutes: 180
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '26.0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -118,6 +121,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/rf-mac -> ../../target/mac
+          cache-on-failure: true
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -137,7 +141,21 @@ jobs:
           lipo "$exe" -verify_arch arm64 x86_64
           mkdir -p "$RUNNER_TEMP/proofs"
           export RF_VIEW_PROOFS="$RUNNER_TEMP/proofs" RF_CI=1 RF_NOFERRY=1 NSUnbufferedIO=YES
-          RF_SELFTEST=1 "$exe" | tee selftest.log
+          RF_SELFTEST=1 "$exe" > selftest.log 2>&1 &
+          pid=$!
+          # Capture a slow runner's stack before the step timeout hides it.
+          for i in {1..30}; do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 5
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            tail -20 selftest.log
+            sample "$pid" 2 -file sample.log && head -120 sample.log || true
+          fi
+          status=0
+          wait "$pid" || status=$?
+          cat selftest.log
+          test "$status" -eq 0
           grep -q '^ALL PASSED' selftest.log
           git diff --exit-code -- crates/rf-mac/Cargo.lock Cargo.lock
           ditto -c -k --keepParent "$app" macos-universal.zip
