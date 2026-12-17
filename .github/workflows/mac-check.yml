@@ -40,9 +40,11 @@ jobs:
         timeout-minutes: 8
         run: |
           set -eo pipefail
-          NSUnbufferedIO=YES RF_SELFTEST=1 RF_NOFERRY=1 macos/build/rustyfiles.app/Contents/MacOS/RustyFiles > selftest.log 2>&1 &
+          mkdir -p "$RUNNER_TEMP/proofs"
+          export RF_VIEW_PROOFS="$RUNNER_TEMP/proofs" RF_CI=1 RF_NOFERRY=1 NSUnbufferedIO=YES
+          RF_SELFTEST=1 macos/build/rustyfiles.app/Contents/MacOS/RustyFiles > selftest.log 2>&1 &
           pid=$!
-          for i in {1..36}; do
+          for i in {1..80}; do
             kill -0 "$pid" 2>/dev/null || break
             sleep 5
             if [[ "$i" == 15 ]]; then
@@ -55,3 +57,9 @@ jobs:
           if kill -0 "$pid" 2>/dev/null; then kill "$pid"; exit 1; fi
           wait "$pid"
           grep -q '^ALL PASSED' selftest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-view-proofs
+          path: ${{ runner.temp }}/proofs/*.png
+          if-no-files-found: warn
