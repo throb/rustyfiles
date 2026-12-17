@@ -1,0 +1,41 @@
+name: Native Mac check
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to check
+        default: throb/testing
+        required: true
+      runner:
+        type: choice
+        options: [macos-26-intel, macos-26]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 55
+    env:
+      RF_WEEKLY: '1'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '64'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/rf-mac -> ../../target/mac
+          shared-key: native-check
+          cache-on-failure: true
+      - run: swiftc -frontend -parse macos/Sources/RustyFiles/*.swift
+      - run: bash macos/build.sh debug
+      - name: Run native app self-tests
+        timeout-minutes: 8
+        run: |
+          set -eo pipefail
+          RF_SELFTEST=1 macos/build/rustyfiles.app/Contents/MacOS/RustyFiles | tee selftest.log
+          grep -q '^ALL PASSED' selftest.log
