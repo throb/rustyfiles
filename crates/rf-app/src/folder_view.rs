@@ -349,11 +349,12 @@ pub(crate) fn item_tip_card(
     git: Option<rf_win::git::FileState>,
     p: &Palette,
 ) -> AnyElement {
+    // the name uses the same right to left display helper as the rows so a Persian name keeps its extension on the right (issue 3528)
     let title = h_flex()
         .items_start()
         .gap_2()
         .child(div().mt(px(6.)).size(px(8.)).flex_shrink_0().rounded_full().bg(theme::kind_color(icons::category(entry), p.dark)))
-        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(entry.shown().to_string()));
+        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(entry.shown())));
     let Some(path) = path else {
         return title.into_any_element();
     };
@@ -1735,6 +1736,8 @@ pub struct FolderView {
     reselect: Option<String>,
     /// `reselect` names an item just renamed: it is given up if the user has gone on to another item meanwhile (`apply_reselect`).
     reselect_renamed: bool,
+    /// A file typed into the address field (Explorer opens it): selected and opened once its folder is listed (`apply_reselect`).
+    open_after_load: Option<PathBuf>,
     /// The List filled column by column scrolls sideways to this item once its columns are laid out for the folder now shown: a
     /// Back put back only the up-and-down place, and in a folder wider than the window it landed at the first column (issue 1276).
     list_reveal: Option<String>,
@@ -2215,6 +2218,7 @@ impl FolderView {
             own_cols: None,
             focus: cx.focus_handle(),
             reselect: None,
+            open_after_load: None,
             reselect_renamed: false,
             list_reveal: None,
             menu_after_load: None,
@@ -4376,6 +4380,22 @@ impl FolderView {
                 let mut o = base.offset();
                 o.y = y;
                 base.set_offset(o);
+            }
+        }
+        if let Some(file) = self.open_after_load.take() {
+            let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+            if self.location().path() == file.parent() && let Some(name) = name {
+                match self.visible.iter().position(|&i| *self.entries[i as usize].name == *name) {
+                    Some(vi) => {
+                        self.select_only(vi);
+                        let line = self.scroll_line(vi);
+                        self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+                        let ei = self.visible[vi];
+                        self.open_entry(ei, cx);
+                    }
+                    // not listed (a hidden file with hidden files off): it is still the file that was typed
+                    None => open_in_background(file, cx),
+                }
             }
         }
         // in the columns layout a folder is entered on its first item, as in yazi (issue 51: "When entering a folder, you first have
@@ -8602,6 +8622,12 @@ impl FolderView {
         (!target.exists()).then_some(target)
     }
 
+    /// The address field was given the path of a FILE (`workspace/address_cmd.rs`): the caller has navigated to its folder; once
+    /// that is listed the file is selected and opened as a double-click would (`apply_reselect`).
+    pub(crate) fn open_file_after_load(&mut self, file: PathBuf, _cx: &mut Context<Self>) {
+        self.open_after_load = Some(file);
+    }
+
     fn open_entry(&mut self, ei: u32, cx: &mut Context<Self>) {
         if matches!(self.location(), Location::Shell { .. }) && self.open_shell_entry(ei, cx) {
             return;
@@ -8817,13 +8843,12 @@ impl FolderView {
     /// in priority order — the name column keeps at least 180 px.
     fn visible_cols(&self, cx: &App) -> Cols {
         let c = self.col_prefs(cx);
-        const PINNED: u32 = 0x80000;
         let cloud = c.sync && self.location().path().is_some() && {
             match self.cloud_cache.get() {
                 Some((g, any)) if g == self.entries_gen => any,
                 _ => {
-                    // (or a folder marked only by its Cloud Files tag, issue 1719)
-                    let any = self.entries.iter().any(|e| e.is_cloud_placeholder() || e.cloud || e.attrs & PINNED != 0);
+                    // (or a folder marked only by its Cloud Files tag, issue 1719; the pinned attribute alone is no sync, issue 3437)
+                    let any = self.entries.iter().any(|e| rf_core::sortkeys::sync_rank(e) != rf_core::sortkeys::SYNC_NONE);
                     self.cloud_cache.set(Some((self.entries_gen, any)));
                     any
                 }
@@ -9614,15 +9639,14 @@ impl FolderView {
             // (issue 2613). Only an item the listing marked with the Cloud Files tag counts as
             // available here (issue 1719).
             let sync_cell = col_sync.then(|| {
-                const PINNED: u32 = 0x80000;
-                let state = if e.is_cloud_placeholder() {
-                    Some((L::Cloud, p.accent, t!("Yalnızca çevrimiçi")))
-                } else if e.attrs & PINNED != 0 {
-                    Some((L::CircleCheck, gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda")))
-                } else if e.cloud {
-                    Some((L::CircleCheck, p.text_tertiary, t!("Bu cihazda kullanılabilir")))
-                } else {
-                    None
+                // (the same states as the sort by this column: the pinned attribute counts only on an item with the Cloud Files tag,
+                // issue 3437)
+                use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_AVAILABLE, SYNC_ONLINE_ONLY, sync_rank};
+                let state = match sync_rank(e) {
+                    SYNC_ONLINE_ONLY => Some((L::Cloud, p.accent, t!("Yalnızca çevrimiçi"))),
+                    SYNC_ALWAYS_HERE => Some((L::CircleCheck, gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda"))),
+                    SYNC_AVAILABLE => Some((L::CircleCheck, p.text_tertiary, t!("Bu cihazda kullanılabilir"))),
+                    _ => None,
                 };
                 h_flex()
                     .w(px(cw[6]))
@@ -9636,13 +9660,11 @@ impl FolderView {
                     .children(state.map(|(_, _, label)| Self::held_text(label, cx)))
             });
             let cloud_badge = if col_sync { None } else {
-                const PINNED: u32 = 0x80000;
-                let (icon, color, tip) = if e.is_cloud_placeholder() {
-                    (Some(L::Cloud), p.accent, t!("Yalnızca çevrimiçi"))
-                } else if e.attrs & PINNED != 0 {
-                    (Some(L::CircleCheck), gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda"))
-                } else {
-                    (None, p.text, "")
+                use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_ONLINE_ONLY, sync_rank};
+                let (icon, color, tip) = match sync_rank(e) {
+                    SYNC_ONLINE_ONLY => (Some(L::Cloud), p.accent, t!("Yalnızca çevrimiçi")),
+                    SYNC_ALWAYS_HERE => (Some(L::CircleCheck), gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda")),
+                    _ => (None, p.text, ""),
                 };
                 icon.map(|ic| {
                     div()
