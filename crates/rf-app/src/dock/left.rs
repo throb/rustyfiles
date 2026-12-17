@@ -155,7 +155,7 @@ impl LeftIsland {
     }
 
     fn sync_hover_grow(&mut self, cx: &App) {
-        let grow = cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_magnify != crate::settings::DockMagnify::Off);
+        let grow = cx.try_global::<crate::settings::Settings>().is_none_or(|s| start_hover_grows(s.dock_magnify));
         self.button.set_hover_grow(grow, self.now_ms(), crate::settings::animations());
     }
 
@@ -436,6 +436,11 @@ pub(super) fn press_start(mon: MonId, cx: &mut App) {
 /// Whether the logo and the search field open our own Start panel (the setting "rustyfiles Başlat menüsünü kullan"; on by default).
 fn own_start(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_own_start)
+}
+
+/// Whether hovering the Start logo grows it: follows the dock's magnification strength so both `Off` and `Highlight` keep it still (#3368).
+fn start_hover_grows(magnify: crate::settings::DockMagnify) -> bool {
+    magnify.strength() != rf_win::dock::magnify::Strength::Off
 }
 
 /// The island's small text: the toolkit's own `text_sm` at the default size (so the default dock is exactly what it was, whatever
@@ -720,7 +725,8 @@ impl Render for LeftIsland {
             });
 
         // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
-        let snow = (crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx)).then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
+        let snow = (grown.is_none() && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx))
+            .then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
         super::host::island_box(pal, fallback, k)
             .children(snow)
             // a right click on the glass between and around the controls (or Shift+Right-click anywhere on the island): dock menu
@@ -735,7 +741,16 @@ impl Render for LeftIsland {
 
 #[cfg(test)]
 mod tests {
-    use super::{WeatherPicture, is_left_click, island_width, pin_boxes_from, picture_icon, width_to_report};
+    use super::{WeatherPicture, is_left_click, island_width, pin_boxes_from, picture_icon, start_hover_grows, width_to_report};
+
+    #[test]
+    fn start_logo_only_grows_when_magnification_grows_icons() {
+        use crate::settings::DockMagnify;
+        assert!(!start_hover_grows(DockMagnify::Off));
+        assert!(!start_hover_grows(DockMagnify::Highlight));
+        assert!(start_hover_grows(DockMagnify::Subtle));
+        assert!(start_hover_grows(DockMagnify::Full));
+    }
 
     #[test]
     fn only_primary_clicks_activate_start_and_search() {
