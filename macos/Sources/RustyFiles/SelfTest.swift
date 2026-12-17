@@ -12,8 +12,7 @@ enum SelfTest {
     }
 
     private static func finish(_ root: URL) {
-        if failures == 0 { return mediaTest(root) }
-        report(root)
+        mediaTest(root)
     }
 
     private static func report(_ root: URL) {
@@ -45,15 +44,33 @@ enum SelfTest {
         let wc = AppDelegate.shared.openWindow(at: dir)
         let a = MediaPreview(url: first), b = MediaPreview(url: object)
         var gotFrame = false, gotMesh = false
-        a.onImage = { gotFrame = true }
+        var seen: [UInt64] = []
+        a.onImage = { [weak a] in
+            guard let a, let number = a.displayedNumber else { return }
+            seen.append(number)
+            switch seen.count {
+            case 1: a.testPlay()
+            case 2: a.testScrubToStart()
+            default: gotFrame = true
+            }
+        }
         b.onImage = { gotMesh = true }
         let deadline = Date().addingTimeInterval(15)
         @MainActor func poll() {
             if wc.list.folder?.count() == 2 && gotFrame && gotMesh || Date() > deadline {
+                check(seen == [1001, 1003, 1001], "play across the missing frame and scrub back")
                 check(gotFrame && gotMesh, "decode a frame and rasterize a mesh in AppKit")
                 for mode: ViewMode in [.details, .list, .cards, .tiles, .columns] {
                     wc.list.setViewMode(mode)
                     wc.window?.contentView?.layoutSubtreeIfNeeded()
+                    if let out = ProcessInfo.processInfo.environment["RF_VIEW_PROOFS"] {
+                        let view = wc.list.card
+                        if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                            view.cacheDisplay(in: view.bounds, to: rep)
+                            try? rep.representation(using: .png, properties: [:])?.write(to:
+                                URL(fileURLWithPath: out).appendingPathComponent("\(mode.rawValue).png"))
+                        }
+                    }
                     check(wc.list.folder?.count() == 2, "grouped rows in \(mode)")
                 }
                 check(wc.list.millerLeft.count > 2, "columns reach past the last two ancestors")
@@ -74,6 +91,15 @@ enum SelfTest {
     static func run() {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rf-selftest-\(UUID().uuidString)")
+        if ProcessInfo.processInfo.environment["RF_CI"] != nil {
+            // A new runner starts without an icon cache. Launch the real system
+            // services before the timed file-operation checks use them.
+            NSApp.activate(ignoringOtherApps: true)
+            for ext in ["txt", "png", "obj", "bin", "zip"] {
+                _ = NSWorkspace.shared.icon(forFileType: ext).tiffRepresentation
+            }
+            _ = NSWorkspace.shared.icon(forFile: "/").tiffRepresentation
+        }
         let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
         try? fm.createDirectory(at: a.appendingPathComponent("folder/inner"), withIntermediateDirectories: true)
         try? fm.createDirectory(at: b, withIntermediateDirectories: true)

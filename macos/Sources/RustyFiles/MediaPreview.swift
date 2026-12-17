@@ -26,6 +26,12 @@ final class MediaPreview: FlippedView {
     private var isScene = false
     private var lastPoint: NSPoint?
     var onImage: (() -> Void)?
+    var displayedNumber: UInt64? { frames.flatMap { $0.numbers.indices.contains(index) ? $0.numbers[index] : nil } }
+    func testPlay() { play.performClick(nil) }
+    func testScrubToStart() {
+        slider.doubleValue = 0
+        _ = slider.sendAction(slider.action, to: slider.target)
+    }
 
     init(url: URL) {
         super.init(frame: .zero)
@@ -175,7 +181,7 @@ final class MediaPreview: FlippedView {
             return
         }
         image.image = NSImage(cgImage: frame, size: .zero)
-        onImage?()
+        defer { onImage?() }
         guard let frames else { return }
         status.stringValue = "\(frames.numbers[index])  ·  \(frames.ranges)  ·  \(index+1)/\(frames.paths.count)"
         guard playing else { return }
