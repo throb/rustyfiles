@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc;
+use crate::pen_scroll::PenScroll;
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -1719,6 +1720,7 @@ pub struct FolderView {
     scroll: UniformListScrollHandle,
     // Inactive tabs leave the element tree, but their settings scroll position lives with the pane.
     settings_scroll: ScrollHandle,
+    home_scroll: ScrollHandle,
     /// A wheel click's auto-scroll while it runs (see [`FolderView::begin_autoscroll`]).
     autoscroll: Option<AutoScroll>,
     /// A drag held near the list's top or bottom edge: the scroll's speed (pixels a frame, negative up) and when a drag event
@@ -2206,6 +2208,7 @@ impl FolderView {
             _load_task: None,
             scroll: UniformListScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
+            home_scroll: ScrollHandle::new(),
             autoscroll: None,
             drag_edge: None,
             ring: Default::default(),
@@ -2937,6 +2940,7 @@ impl FolderView {
         // scroll of a box that scrolls only sideways, and the column and the strip both moved). Sideways: Shift+wheel, a tilt wheel, a
         // touchpad, or clicking into a column.
         strip.style().restrict_scroll_to_axis = Some(true);
+        let bars = cx.global::<crate::settings::Settings>().show_scrollbar;
         let current_index = ancestors.len();
         for (k, (dir, on_path)) in ancestors.into_iter().enumerate() {
             let width = self.side_width(&dir);
@@ -2950,12 +2954,13 @@ impl FolderView {
                     }
                 }
             }
-            strip = strip.child(static_column(("col-anc", k).into(), dir.clone(), list, width, Some(on_path), Some(handle), p, entity.clone()))
+            strip = strip.child(static_column(("col-anc", k).into(), dir.clone(), list, width, Some(on_path), Some(handle), &self.col_scroll, bars, p, entity.clone()))
                 .child(self.folder_divider(dir, width, k, p, cx));
         }
         let count = self.visible.len();
         strip = strip.child(
             div()
+                .pen_scroll(&self.scroll.0.borrow().base_handle, Some(&self.col_scroll))
                 .w(self.active_column_width())
                 .flex_shrink_0()
                 .h_full()
@@ -2973,7 +2978,7 @@ impl FolderView {
                     d.child(div().absolute().top_0().p_3().text_xs().text_color(p.text_tertiary).child(label))
                 })
                 // the thin scrollbar of the other layouts (issue 560)
-                .when(count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode()))),
+                .when(bars && count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode()))),
         );
         if let Some(dir) = cur {
             strip = strip.child(self.folder_divider(dir, self.active_column_width(), current_index, p, cx));
@@ -2983,10 +2988,10 @@ impl FolderView {
             let list = self.column_cache.get(&nd).map(|c| c.entries.clone());
             // (its scroll position is kept too: a click in it makes it the list's column, which starts where it stood)
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
-            strip = strip.child(static_column("col-next".into(), nd.clone(), list, width, None, Some(handle), p, entity))
+            strip = strip.child(static_column("col-next".into(), nd.clone(), list, width, None, Some(handle), &self.col_scroll, bars, p, entity))
                 .child(self.folder_divider(nd, width, current_index+1, p, cx));
         }
-        let bar = over > px(0.) && cx.global::<crate::settings::Settings>().show_scrollbar;
+        let bar = over > px(0.) && bars;
         div().relative().size_full().min_w_0().when(bar, |d| d.pb(px(12.)))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<FolderDivider>, _, cx| {
                 let Some((x, original)) = this.divider_start else { return };
@@ -8240,6 +8245,7 @@ impl FolderView {
     /// take longer) pushed the timer behind - the list jumped instead of running (2026-12-07: the wheel click's scroll was not
     /// smooth).
     fn begin_autoscroll(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.global::<crate::settings::Settings>().pen_scroll { return; }
         if self.autoscroll.take().is_some() {
             cx.notify();
             return;
@@ -10098,6 +10104,7 @@ impl FolderView {
             .child(
                 div()
                     .id("rows-bg")
+                    .when(list_body || side_bar, |d| d.pen_scroll(&self.scroll.0.borrow().base_handle, None))
                     // the list a screen reader finds the rows in (Details, Grid and List; the rows say why it is a ListBox)
                     .role(Role::ListBox)
                     .aria_label(t!("Dosya listesi"))
@@ -11368,8 +11375,10 @@ impl FolderView {
         )
         .absolute()
         .size_full();
-        div()
+        let home = div()
             .id("home")
+            .track_scroll(&self.home_scroll)
+            .pen_scroll(&self.home_scroll, None)
             .size_full()
             .relative()
             .overflow_y_scroll()
@@ -11495,8 +11504,8 @@ impl FolderView {
                             })
                             .when(has_recent, |d| d.child(recent_list))
                     }),
-            )
-            .into_any_element()
+            );
+        crate::pen_scroll::pane(home, &self.home_scroll, "home-scrollbar", cx).into_any_element()
     }
 }
 
@@ -12157,6 +12166,8 @@ fn static_column(
     width: Pixels,
     highlight: Option<String>,
     scroll: Option<UniformListScrollHandle>,
+    strip: &ScrollHandle,
+    bars: bool,
     p: &Palette,
     view: Entity<FolderView>,
 ) -> impl IntoElement {
@@ -12297,8 +12308,9 @@ fn static_column(
         })
         // the same thin scrollbar as the other layouts (issue 560: "add scroll bar on the column view list")
         .relative()
+        .when_some(scroll.as_ref(), |d,h| d.pen_scroll(&h.0.borrow().base_handle, Some(strip)))
         .child(body)
-        .children(scroll.filter(|_| has_rows).map(|h| Scrollbar::vertical(&h).id(("col-bar", bar_key)).mode(scrollbar_mode())))
+        .children(scroll.filter(|_| bars && has_rows).map(|h| Scrollbar::vertical(&h).id(("col-bar", bar_key)).mode(scrollbar_mode())))
 }
 
 const GRID_GAP: Pixels = px(4.);

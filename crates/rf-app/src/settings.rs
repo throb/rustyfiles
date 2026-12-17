@@ -1331,6 +1331,7 @@ pub struct Settings {
     /// That scrollbar is shown all the time, not only while scrolling (issue 628: without a mouse wheel there was nothing to
     /// grab). Windows' own "Always show scrollbars" does the same for every program.
     pub scrollbar_always: bool,
+    pub pen_scroll: bool,
     /// Generic file icons. `Windows` uses the shell, as before.
     pub icon_theme: IconThemePref,
     /// Folder name of a freedesktop pack under `%APPDATA%\rustyfiles\icon-themes` (empty = none).
@@ -2271,6 +2272,7 @@ impl Default for Settings {
             smooth_scroll: true,
             show_scrollbar: true,
             scrollbar_always: false,
+            pen_scroll: false,
             icon_theme: IconThemePref::Windows,
             icon_theme_pack: String::new(),
             animations: AnimPref::System,

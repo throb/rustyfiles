@@ -4,6 +4,7 @@
 use crate::t;
 use std::path::{Path, PathBuf};
 
+use crate::pen_scroll::PenScroll;
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
@@ -63,6 +64,8 @@ pub struct Preview {
     /// The pane's scrolling, for its scrollbar (issue 401: a long list of details went under the pane's edge with nothing to show
     /// that there was more).
     scroll: ScrollHandle,
+    text_scroll: ScrollHandle,
+    actions_scroll: ScrollHandle,
     /// What the hosted preview handler currently shows: (file, screen rect).
     host: Option<(PathBuf, [i32; 4])>,
     /// Pane hidden or covered by a dialog/flyout: the host window must not show.
@@ -253,6 +256,8 @@ impl Preview {
             _task: None,
             handlers: Default::default(),
             scroll: ScrollHandle::new(),
+            text_scroll: ScrollHandle::new(),
+            actions_scroll: ScrollHandle::new(),
             host: None,
             occluded: false,
             large: false,
@@ -1349,7 +1354,7 @@ impl Preview {
     /// The pane as it is for one item (what `render` shows under the bar of a pair).
     fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
-        let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().track_scroll(&self.scroll);
+        let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().track_scroll(&self.scroll).pen_scroll(&self.scroll, None);
         let Some((path, e)) = self.target.clone() else {
             self.hide_host();
             return col
@@ -1544,15 +1549,16 @@ impl Preview {
         };
         // (the details can be switched off: Settings, "File details in the preview")
         if !cx.global::<crate::settings::Settings>().preview_details {
-            return self.with_scrollbar(col.into_any_element());
+            return self.with_scrollbar(col.into_any_element(), cx);
         }
-        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element())
+        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element(), cx)
     }
 }
 
 impl Preview {
     /// The pane's column with the file list's scrollbar beside it (shown as the list's is: Settings › scrollbars).
-    fn with_scrollbar(&self, body: AnyElement) -> AnyElement {
+    fn with_scrollbar(&self, body: AnyElement, cx: &App) -> AnyElement {
+        if !cx.global::<crate::settings::Settings>().show_scrollbar { return body; }
         div()
             .relative()
             .size_full()

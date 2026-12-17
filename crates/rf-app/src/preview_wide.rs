@@ -143,12 +143,9 @@ impl Preview {
         let cut = pp::name_may_be_cut(name.chars().count(), if has_block { info_w } else { inner.props_w });
         let info = v_flex()
             .id("pv-wide-info")
-            .min_w_0()
-            .h_full()
+            .size_full()
             .gap_1p5()
-            .overflow_y_scroll()
-            .when(has_block, |d| d.w(px(info_w)).flex_shrink_0())
-            .when(!has_block, |d| d.flex_1())
+            .overflow_y_scroll().track_scroll(&self.scroll).pen_scroll(&self.scroll, None)
             .child(
                 div()
                     .id("pv-wide-name")
@@ -164,17 +161,18 @@ impl Preview {
             )
             .child(h_flex().gap(px(pp::PROP_COL_GAP)).items_start().children(columns))
             .children(hash_under);
+        let info = crate::pen_scroll::pane(info, &self.scroll, "wide-info-bar", cx)
+            .min_w_0().when(has_block, |d| d.w(px(info_w)).flex_shrink_0())
+            .when(!has_block, |d| d.flex_1());
 
         // ---- a text / archive / shortcut block after the properties
         let block: Option<AnyElement> = if let Some(text) = text {
             let md = is_markdown(&e);
             Some(
-                div()
+                crate::pen_scroll::pane(div()
                     .id("preview-text")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
+                    .size_full()
+                    .overflow_y_scroll().track_scroll(&self.text_scroll).pen_scroll(&self.text_scroll, None)
                     .p_2()
                     .rounded(theme::RADIUS_SM)
                     .bg(p.tile_bg)
@@ -183,8 +181,8 @@ impl Preview {
                     .text_xs()
                     // (right-to-left lines and Markdown blocks are drawn by `rtl_markdown`: the toolkit lays them out left to right)
                     .when(!md, |d| d.font_family("Cascadia Mono").text_color(p.text_secondary).child(crate::look::viewers::rtl_markdown::plain_text(&text, window, cx)))
-                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
-                    .into_any_element(),
+                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()))),
+                    &self.text_scroll, "wide-text-bar", cx).flex_1().min_w_0().into_any_element(),
             )
         } else {
             self.extra
@@ -194,7 +192,11 @@ impl Preview {
         };
 
         // ---- the actions column at the right (wide panes only)
-        let actions = inner.actions_w.zip(hash_side).map(|(w, el)| v_flex().id("pv-wide-actions").w(px(w)).flex_shrink_0().h_full().overflow_y_scroll().child(el));
+        let actions = inner.actions_w.zip(hash_side).map(|(w, el)| {
+            let body = v_flex().id("pv-wide-actions").size_full().overflow_y_scroll()
+                .track_scroll(&self.actions_scroll).pen_scroll(&self.actions_scroll, None).child(el);
+            crate::pen_scroll::pane(body, &self.actions_scroll, "wide-actions-bar", cx).w(px(w)).flex_shrink_0()
+        });
 
         h_flex()
             .id("preview-wide")

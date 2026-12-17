@@ -17,6 +17,7 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use crate::pen_scroll::PenScroll;
 use rf_core::format;
 use serde_json::{Value, json};
 
@@ -171,6 +172,7 @@ fn look_at_disk(list: &[Entry]) -> (Vec<bool>, Option<u64>) {
 }
 
 pub struct DownloadsView {
+    list_scroll: ScrollHandle,
     rpc: Option<Rpc>,
     /// `None`: the add-on is not running.
     live: Option<Vec<Live>>,
@@ -235,7 +237,8 @@ impl DownloadsView {
                 cx.background_executor().timer(EVERY).await;
             }
         });
-        DownloadsView { rpc: None, live: None, speeds: VecDeque::new(), history: Vec::new(), there: Vec::new(), free: None, history_gen: 0, windowed, _watch: watch }
+        DownloadsView { rpc: None,
+            list_scroll: ScrollHandle::new(), live: None, speeds: VecDeque::new(), history: Vec::new(), there: Vec::new(), free: None, history_gen: 0, windowed, _watch: watch }
     }
 
     /// Pauses, resumes or cancels one download (off the UI thread).
@@ -382,7 +385,7 @@ impl Render for DownloadsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         let me = cx.entity().downgrade();
-        let mut list = v_flex().id("dl-list").flex_1().min_h_0().overflow_y_scroll().px_3().pb_4();
+        let mut list = v_flex().id("dl-list").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).pen_scroll(&self.list_scroll, None).px_3().pb_4();
 
         // --- what is downloading
         // a finished torrent that goes on sharing is a finished download: it lists under "Bitenler", not here
@@ -428,7 +431,7 @@ impl Render for DownloadsView {
             list = list.child(done_row(i, e, there, &p));
         }
 
-        v_flex().size_full().text_color(p.text).child(self.render_header_el(&p, cx)).child(div().h(px(1.)).bg(p.divider)).child(list)
+        v_flex().size_full().text_color(p.text).child(self.render_header_el(&p, cx)).child(div().h(px(1.)).bg(p.divider)).child(crate::pen_scroll::pane(list, &self.list_scroll, "dl-bar", cx).flex_1().min_h_0())
     }
 }
 
