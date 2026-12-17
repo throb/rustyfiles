@@ -16,6 +16,12 @@ use rf_core::sort::{SortDir, SortKey, SortSpec};
 
 uniffi::setup_scaffolding!();
 
+#[path = "../../rf-app/src/sequence.rs"]
+mod sequence;
+#[path = "../../rf-app/src/look/viewers/model/mod.rs"]
+mod model;
+mod preview;
+use preview::Bgra;
 mod organize;
 mod archive;
 mod ferry;
@@ -201,6 +207,13 @@ impl Folder {
         let i = *self.order.read().unwrap().get(row as usize)?;
         let dir = self.homes.get(i as usize).unwrap_or(&self.path);
         Some(dir.join(&*self.entries[i as usize].name).display().to_string())
+    }
+
+    /// Collapse only the display order. Paths and file operations keep the real first frame.
+    pub fn group_sequences(&self) -> std::collections::HashMap<String, String> {
+        if !self.homes.is_empty() { return Default::default(); }
+        sequence::collapse(&self.entries, &mut self.order.write().unwrap())
+            .into_iter().map(|(k,v)| (k.to_string(),v)).collect()
     }
 
     /// Takes these rows out of the ones shown (the items of folded groups, all but each group's

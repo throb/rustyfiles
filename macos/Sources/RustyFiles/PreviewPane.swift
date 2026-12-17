@@ -15,6 +15,8 @@ final class PreviewPane: FlippedView {
     static let defaultWidth: CGFloat = 300
 
     private let visualBox = FlippedView()
+    private var media: MediaPreview?
+    private var sequenceLabel: String?
     private var quickLook: QLPreviewView?
     private let iconView = NSImageView()
     private let nameLabel = NSTextField(wrappingLabelWithString: "")
@@ -159,8 +161,12 @@ final class PreviewPane: FlippedView {
     // MARK: what it shows
 
     /// Shows `url` (the focused item), or the empty prompt for nil.
-    func show(_ url: URL?) {
-        guard url != shown || url == nil else { return }
+    func show(_ url: URL?, sequence: String? = nil) {
+        guard url != shown || url == nil || sequence != sequenceLabel else { return }
+        sequenceLabel = sequence
+        media?.stop()
+        media?.removeFromSuperview()
+        media = nil
         rememberPlace()
         shown = url
         generation += 1
@@ -176,7 +182,17 @@ final class PreviewPane: FlippedView {
         let folder = values?.isDirectory == true && values?.isPackage != true
         nameLabel.stringValue = FileManager.default.displayName(atPath: url.path)
 
-        if folder {
+        if sequence != nil || (!folder && MediaPreview.models.contains(url.pathExtension.lowercased())) {
+            quickLook?.previewItem = nil
+            quickLook?.isHidden = true
+            iconView.isHidden = true
+            let view = MediaPreview(url: url)
+            media = view
+            view.frame = visualBox.bounds
+            view.autoresizingMask = [.width,.height]
+            visualBox.addSubview(view)
+            if let sequence { nameLabel.stringValue = sequence }
+        } else if folder {
             quickLook?.isHidden = true
             iconView.isHidden = false
             iconView.image = NSWorkspace.shared.icon(forFile: url.path)
@@ -248,7 +264,7 @@ final class PreviewPane: FlippedView {
     func reload() {
         let u = shown
         shown = nil
-        show(u)
+        show(u, sequence: sequenceLabel)
     }
 
     private func setProperties(_ list: [(String, String)]) {

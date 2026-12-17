@@ -1560,6 +1560,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func showPackageContents(_ sender: Any?) {
         if let url = list.selectedPackageURL { navigate(to: url) }
     }
+    @objc func toggleSequences(_ sender: Any?) { AppSettings.groupSequences.toggle() }
     @objc func toggleHidden(_ sender: Any?) { AppSettings.showHidden.toggle() }
     @objc func toggleAllGroups(_ sender: Any?) { list.toggleAllGroups() }
     @objc func zoomIn(_ sender: Any?) { list.zoom(1) }
@@ -1726,6 +1727,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             return true
         case #selector(zoomIn(_:)), #selector(zoomOut(_:)): return !tab.isPage
         case #selector(toggleAllGroups(_:)): return list.groupsApply && !list.groupCounts.isEmpty
+        case #selector(toggleSequences(_:)):
+            item.state = AppSettings.groupSequences ? .on : .off
+            return true
         case #selector(toggleHidden(_:)):
             item.state = AppSettings.showHidden ? .on : .off
             return true
