@@ -1652,6 +1652,8 @@ pub struct Settings {
     pub wsl_drop_zone: bool,
     /// Copy speed limit in MB/s (0 = none).
     pub copy_speed_limit: u32,
+    /// Zero lets the copy engine choose based on the drives involved.
+    pub copy_threads: u8,
     /// Where a running operation's progress is shown (see [`TransferProgress`]).
     pub transfer_progress: TransferProgress,
     /// Finished operations leave the Status Center this many hours after they ended; 0: they stay until cleared (discussion 700).
@@ -2470,6 +2472,7 @@ impl Default for Settings {
             paste_image_format: PasteImageFormat::Png,
             wsl_drop_zone: false,
             copy_speed_limit: 0,
+            copy_threads: 0,
             status_clear_hours: 0,
             transfer_progress: TransferProgress::StatusBar,
             thumb_cache_mb: None,

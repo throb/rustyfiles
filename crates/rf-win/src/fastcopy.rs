@@ -961,7 +961,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: A
         ok &= r?;
     }
     if !there.is_empty() && !tracker.cancel.load(Ordering::Relaxed) {
-        let threads = threads_for(&there, dest_dir);
+        let threads = copy_threads(&tracker, &there, dest_dir);
         let (out, jr) = execute(kind, &there, dest_dir, &tracker, threads, false);
         let r = finish(kind, &there, dest_dir, &tracker, out);
         if let Some(j) = jr {
@@ -1302,7 +1302,7 @@ pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
     let w = crate::journal::rewrite(journal, &l.records)?;
     let jr = Jr { w: Mutex::new((w, Instant::now())), path: journal.to_path_buf() };
     tracker.set_verify(l.info.verify);
-    let threads = if l.rename { 4 } else { threads_for(&l.info.sources, &l.info.dest) };
+    let threads = if l.rename { 4 } else { copy_threads(&tracker, &l.info.sources, &l.info.dest) };
     let out = run_jobs(p, &tracker, threads, Some((&jr, index)), already);
     let kind = if l.rename { Transfer::Move } else { l.info.kind };
     let r = finish(kind, &l.info.sources, &l.info.dest, &tracker, out);
@@ -1478,6 +1478,15 @@ pub fn threads_for_kind(kind: crate::drives::DiskKind, cores: usize) -> usize {
     }
 }
 
+// An explicit worker count also works on shares and virtual drives whose
+// backing storage Windows cannot identify. Avoid probing them in this mode.
+fn copy_threads(tracker: &Tracker, sources: &[PathBuf], dest: &Path) -> usize {
+    match tracker.copy_threads.load(Ordering::Relaxed) {
+        0 => threads_for(sources, dest),
+        count => usize::from(count.min(128)),
+    }
+}
+
 /// Parallel copies pay off on SSDs. A spinning disk on either side copies ONE file at a time: two at once already make its head
 /// jump between them, and the copy turns from sequential into random reads (issue 679: an HDD and an HDD-backed NAS were much slower
 /// than Explorer). So does a USB disk that does not say what it is (most likely a spinning one in an enclosure), and a USB stick:
@@ -1575,6 +1584,16 @@ mod tests {
         drop(held);
         std::fs::remove_file(&src).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn manual_copy_parallelism_is_per_transfer_and_bounded() {
+        use super::*;
+        let tracker = Tracker::new(Box::new(|_, _, _| {}), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        assert_eq!(tracker.copy_threads.load(Ordering::Relaxed), 0);
+        for (requested, expected) in [(1, 1), (32, 32), (64, 64), (128, 128), (255, 128)] {
+            tracker.copy_threads.store(requested, Ordering::Relaxed);
+            assert_eq!(copy_threads(&tracker, &[], Path::new("unused")), expected);
+        }
     }
     #[test]
     fn each_kind_of_disk_gets_its_number_of_files_at_once() {
@@ -1809,6 +1828,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn parallel_transfer_preserves_each_file_and_empty_folders() {
+        let base = base("parallel-transfer");
+        let (src, dst) = (base.join("source"), base.join("destination"));
+        std::fs::create_dir_all(src.join("empty")).unwrap();
+        for i in 0..257 {
+            std::fs::write(src.join(format!("frame-{i}")), vec![i as u8; i]).unwrap();
+        }
+        let t = Arc::new(tracker());
+        t.copy_threads.store(128, Ordering::Relaxed);
+        assert!(transfer(Transfer::Copy, std::slice::from_ref(&src), &dst, t).unwrap());
+        let copied = dst.join("source");
+        assert!(copied.join("empty").is_dir());
+        assert_eq!(std::fs::read_dir(&copied).unwrap().count(), 258);
+        for i in 0..257 {
+            let name = format!("frame-{i}");
+            assert_eq!(std::fs::read(copied.join(&name)).unwrap(), std::fs::read(src.join(&name)).unwrap());
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

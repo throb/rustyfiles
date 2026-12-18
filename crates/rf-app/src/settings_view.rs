@@ -6348,6 +6348,21 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Kopyalama, başka sürücüye taşıma ve kalıcı silme kendi paralel motorumuzla. Kapalıyken her şey Windows'un motoruyla yapılır.")),
             sw("fast-ops", p, s.fast_file_ops, |s, v| s.fast_file_ops = v),
         ),
+        #[cfg(windows)]
+        card(
+            p,
+            L::Gauge,
+            t!("Paralel kopyalama"),
+            Some(t!("Hızlı dosya işlemlerinde aynı anda kopyalanacak dosya sayısı. Otomatik, sürücülere göre seçer. Yüksek değerler yavaş disklerde hızı düşürebilir.")),
+            dropdown(
+                "copy-threads",
+                p,
+                s.copy_threads,
+                std::iter::once((0, t!("Otomatik").to_string()))
+                    .chain([1u8, 2, 4, 8, 16, 32, 64, 128].into_iter().map(|n| (n, n.to_string()))).collect(),
+                |s, v| s.copy_threads = v,
+            ),
+        ),
         disk_kinds(p, s, cx),
     ]);
     part_at(out.len(), Sub::FilesDelete);
