@@ -66,7 +66,7 @@ fn main() {
         .collect();
     let disk = rf_win::drives::disk_kind(&work);
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    println!("{disk:?}: automatic uses {} workers", rf_win::fastcopy::threads_for_kind(disk, cores));
+    println!("{disk:?}: automatic drive limit is {} workers", rf_win::fastcopy::threads_for_kind(disk, cores));
     let keep = std::env::var_os("BENCH_KEEP").is_some();
     for run in 0..runs {
         let dst = work.join(format!("hedef-{run}"));

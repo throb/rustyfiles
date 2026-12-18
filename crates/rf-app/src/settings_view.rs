@@ -6353,7 +6353,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::Gauge,
             t!("Paralel kopyalama"),
-            Some(t!("Hızlı dosya işlemlerinde aynı anda kopyalanacak dosya sayısı. Otomatik, sürücülere göre seçer. Yüksek değerler yavaş disklerde hızı düşürebilir.")),
+            Some(t!("Hızlı dosya işlemlerinde aynı anda kopyalanacak dosya sayısı. Otomatik, sürücülere, dosya boyutlarına ve klasörlere göre seçer. Yüksek değerler yavaş disklerde hızı düşürebilir.")),
             dropdown(
                 "copy-threads",
                 p,

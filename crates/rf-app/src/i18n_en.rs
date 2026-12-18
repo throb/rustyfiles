@@ -999,7 +999,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Hızlı: boyut ve tarih", "Quick: size and date"),
     ("Tam: içerik", "Full: content"),
     ("Paralel kopyalama", "Parallel file copies"),
-    ("Hızlı dosya işlemlerinde aynı anda kopyalanacak dosya sayısı. Otomatik, sürücülere göre seçer. Yüksek değerler yavaş disklerde hızı düşürebilir.", "Number of files copied at once with Fast file operations. Automatic uses the drive types. Higher values can slow down some drives."),
+    ("Hızlı dosya işlemlerinde aynı anda kopyalanacak dosya sayısı. Otomatik, sürücülere, dosya boyutlarına ve klasörlere göre seçer. Yüksek değerler yavaş disklerde hızı düşürebilir.", "Number of files copied at once with Fast file operations. Automatic uses the drives, file sizes and folder layout. Higher values can slow down some drives."),
     ("Kopyalama hız sınırı", "Copy speed limit"),
     ("Ağa veya USB belleğe kopyalarken bağlantıyı tıkamamak için.", "So copies to a network share or a USB stick don't choke the connection."),
     ("Sınırsız", "Unlimited"),

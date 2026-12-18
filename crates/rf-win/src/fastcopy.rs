@@ -760,7 +760,7 @@ pub struct Outcome {
 /// Plans, asks about conflicts, journals the plan and runs a transfer with our engine (`rename`
 /// = a move on one volume). Everything it can't do is in the returned leftovers. The journal is
 /// returned open: the caller closes it once `finish` is done (a crash before that leaves it).
-fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: usize, rename: bool) -> (Outcome, Option<Jr>) {
+fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: Option<usize>, rename: bool) -> (Outcome, Option<Jr>) {
     let mut p = plan(sources, dest_dir, rename);
     if !p.conflicts.is_empty() {
         let list: Vec<Conflict> = p.conflicts.iter().map(|c| c.0.clone()).collect();
@@ -781,6 +781,7 @@ fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Track
     p.jobs = order(std::mem::take(&mut p.jobs));
     let jr = journal_start(kind, rename, tracker.verify_mode(), sources, dest_dir, &p);
     let n = p.jobs.len();
+    let threads = threads.unwrap_or_else(|| copy_threads(tracker, sources, dest_dir, &p.jobs));
     let out = run_jobs(p, tracker, threads, jr.as_ref().map(|j| (j, (0..n).collect::<Vec<_>>())), Vec::new());
     (out, jr)
 }
@@ -922,7 +923,7 @@ fn notify_folders<'a>(parents: impl Iterator<Item = &'a Path>, dest_dir: &Path) 
 /// Copies `sources` into `dest_dir` in parallel (conflicts as `tracker.ask` says; without it
 /// both are kept). Returns the undo pairs and the leftovers for the shell.
 pub fn copy(sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: usize) -> Outcome {
-    let (out, jr) = execute(Transfer::Copy, sources, dest_dir, tracker, threads, false);
+    let (out, jr) = execute(Transfer::Copy, sources, dest_dir, tracker, Some(threads), false);
     if let Some(j) = jr {
         j.close();
     }
@@ -953,7 +954,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: A
     if !here.is_empty() {
         // one thread: renames into one folder from several threads at once wait on each other in NTFS (2,000 files from a folder
         // of 50,000 into its subfolder: 42.7 s on 4 threads, 0.59 s on 1, where a plain loop of renames takes 0.61 s)
-        let (out, jr) = execute(Transfer::Move, &here, dest_dir, &tracker, 1, true);
+        let (out, jr) = execute(Transfer::Move, &here, dest_dir, &tracker, Some(1), true);
         let r = finish(Transfer::Move, &here, dest_dir, &tracker, out);
         if let Some(j) = jr {
             j.close();
@@ -961,8 +962,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: A
         ok &= r?;
     }
     if !there.is_empty() && !tracker.cancel.load(Ordering::Relaxed) {
-        let threads = copy_threads(&tracker, &there, dest_dir);
-        let (out, jr) = execute(kind, &there, dest_dir, &tracker, threads, false);
+        let (out, jr) = execute(kind, &there, dest_dir, &tracker, None, false);
         let r = finish(kind, &there, dest_dir, &tracker, out);
         if let Some(j) = jr {
             j.close();
@@ -1302,7 +1302,7 @@ pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
     let w = crate::journal::rewrite(journal, &l.records)?;
     let jr = Jr { w: Mutex::new((w, Instant::now())), path: journal.to_path_buf() };
     tracker.set_verify(l.info.verify);
-    let threads = if l.rename { 4 } else { copy_threads(&tracker, &l.info.sources, &l.info.dest) };
+    let threads = if l.rename { 4 } else { copy_threads(&tracker, &l.info.sources, &l.info.dest, &p.jobs) };
     let out = run_jobs(p, &tracker, threads, Some((&jr, index)), already);
     let kind = if l.rename { Transfer::Move } else { l.info.kind };
     let r = finish(kind, &l.info.sources, &l.info.dest, &tracker, out);
@@ -1480,10 +1480,26 @@ pub fn threads_for_kind(kind: crate::drives::DiskKind, cores: usize) -> usize {
 
 // An explicit worker count also works on shares and virtual drives whose
 // backing storage Windows cannot identify. Avoid probing them in this mode.
-fn copy_threads(tracker: &Tracker, sources: &[PathBuf], dest: &Path) -> usize {
+fn copy_threads(tracker: &Tracker, sources: &[PathBuf], dest: &Path, jobs: &[Job]) -> usize {
     match tracker.copy_threads.load(Ordering::Relaxed) {
-        0 => threads_for(sources, dest),
+        0 if jobs.len() <= 1 => 1,
+        0 => automatic_workers(threads_for(sources, dest), jobs),
         count => usize::from(count.min(128)),
+    }
+}
+
+// The copy benchmark on NVMe favoured 16 for a flat batch of tiny files,
+// but eight for mixed sizes, image sequences and trees. Use the resolved plan
+// so skipped files never influence a transfer and no extra disk reads are needed.
+fn automatic_workers(drive_limit: usize, jobs: &[Job]) -> usize {
+    let Some(first) = jobs.first() else { return 1 };
+    let limit = drive_limit.min(jobs.len());
+    if limit <= 8 { return limit; }
+    let parent = first.dst.parent();
+    if jobs.iter().all(|j| j.size <= 64 * 1024 && j.dst.parent() == parent) {
+        limit
+    } else {
+        8
     }
 }
 
@@ -1592,9 +1608,28 @@ mod tests {
         assert_eq!(tracker.copy_threads.load(Ordering::Relaxed), 0);
         for (requested, expected) in [(1, 1), (32, 32), (64, 64), (128, 128), (255, 128)] {
             tracker.copy_threads.store(requested, Ordering::Relaxed);
-            assert_eq!(copy_threads(&tracker, &[], Path::new("unused")), expected);
+            assert_eq!(copy_threads(&tracker, &[], Path::new("unused"), &[]), expected);
         }
     }
+    #[test]
+    fn automatic_workers_use_the_resolved_batch_and_respect_the_slowest_drive() {
+        let mut jobs: Vec<_> = (0..40).map(|i| Job {
+            src: PathBuf::from(format!("from/{i}")), dst: PathBuf::from(format!("to/{i}")),
+            size: 4096, op: Op::Copy, replace: false, resume: false,
+        }).collect();
+        for limit in [1, 2, 8, 16] {
+            assert_eq!(automatic_workers(limit, &jobs), limit);
+        }
+        assert_eq!(automatic_workers(16, &jobs[..1]), 1);
+        assert_eq!(automatic_workers(16, &jobs[..5]), 5);
+        jobs[39].dst = "to/sub/file".into();
+        assert_eq!(automatic_workers(16, &jobs), 8);
+        jobs[39].dst = "to/file".into();
+        jobs[0].size = 1 << 20;
+        assert_eq!(automatic_workers(16, &jobs), 8);
+        assert_eq!(automatic_workers(2, &jobs), 2);
+    }
+
     #[test]
     fn each_kind_of_disk_gets_its_number_of_files_at_once() {
         use crate::drives::DiskKind::*;
@@ -2102,7 +2137,7 @@ mod tests {
         std::fs::write(&lone, b"tek").unwrap();
         // the cross-volume path, exercised on one volume
         let t = Arc::new(tracker());
-        let (out, jr) = execute(Transfer::Move, &[src.clone(), lone.clone()], &dst, &t, 8, false);
+        let (out, jr) = execute(Transfer::Move, &[src.clone(), lone.clone()], &dst, &t, Some(8), false);
         assert!(finish(Transfer::Move, &[src.clone(), lone.clone()], &dst, &t, out).unwrap());
         if let Some(j) = jr {
             j.close();
