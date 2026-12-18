@@ -350,13 +350,42 @@ pub(crate) fn item_tip_card(
     media: &[(&'static str, String)],
     git: Option<rf_win::git::FileState>,
     p: &Palette,
+    window: &Window,
+    card_w: f32,
 ) -> AnyElement {
     // the name uses the same right to left display helper as the rows so a Persian name keeps its extension on the right (issue 3528)
+    // A long right-to-left name is split into lines here, as a grid tile does: wrapped by GPUI, its lines came out in the
+    // wrong order, the end of the name on the first row (issue 3462). The card gives the title at most three lines
+    // (`estimate_card_size`), so the split takes three too, measured at the title's own text size.
+    let name = entry.shown();
+    let title_text = if crate::rtl::has_rtl(name) {
+        let style = window.text_style();
+        let width = |s: &str| {
+            let text: SharedString = s.to_string().into();
+            let run = style.to_run(text.len());
+            window.text_system().shape_line(text, px(14.), &[run], None).width
+        };
+        // the card's content is the window width less padding and border (22 px, see the caller), then the dot and its gap
+        let lines = rtl_lines(name, px(card_w - 38.), 3, &width);
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text)
+            .text_right()
+            .children(lines.into_iter().map(|line| {
+                div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(&line))
+            }))
+            .into_any_element()
+    } else {
+        div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(name)).into_any_element()
+    };
     let title = h_flex()
         .items_start()
         .gap_2()
         .child(div().mt(px(6.)).size(px(8.)).flex_shrink_0().rounded_full().bg(theme::kind_color(icons::category(entry), p.dark)))
-        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(entry.shown())));
+        .child(title_text);
     let Some(path) = path else {
         return title.into_any_element();
     };
@@ -921,6 +950,12 @@ fn heat_column(s: &crate::settings::Settings) -> bool {
 /// the free width. Pure.
 fn location_width_now(live: Option<f32>, stored: u16, automatic: f32) -> f32 {
     live.or_else(|| (stored > 0).then(|| f32::from(stored))).unwrap_or(automatic)
+}
+
+/// The Location column's fitted width: the widest folder path shown plus the cell padding and a little air, kept inside the range
+/// its divider can be dragged to (issue 3738). Pure.
+fn location_fit_width(widest: f32) -> u16 {
+    (widest + 16. + 12.).round().clamp(70., 1000.) as u16
 }
 
 /// Drag payload of a details-header column edge.
@@ -1726,7 +1761,7 @@ pub struct FolderView {
     parent_row_h: Pixels,
     /// Settings → `tc_keys` is on (set at every paint): with no item marked, the commands act on the item under the cursor, as in
     /// Total Commander, and the arrow keys move the cursor and leave the marks alone.
-    tc_on: bool,
+    pub(crate) tc_on: bool,
     pub loading: bool,
     pub error: Option<String>,
     pub load_ms: Option<u128>,
@@ -2499,6 +2534,12 @@ impl FolderView {
     pub fn navigate(&mut self, to: Location, cx: &mut Context<Self>) {
         // Settings → "This PC opens Home": the drives are on Home too (and This PC is never put in the history)
         let to = if this_pc_to_home(cx.global::<crate::settings::Settings>().this_pc_opens_home, &to) { Location::Home } else { to };
+        // the subfolders of a compared tab: the other pane opens the same folder (`compare::compare_follow`), once this one is done
+        if let Some((other, there)) = self.compare_follow(&to, cx) {
+            cx.defer(move |cx| {
+                let _ = other.update(cx, |v, cx| v.navigate(there, cx));
+            });
+        }
         let anim_kind = crate::nav_anim::classify_navigation(self.location(), &to);
         self.remember_scroll();
         if to == Location::RecycleBin {
@@ -2640,12 +2681,16 @@ impl FolderView {
 
     /// The keyboard is on the ".." row: put there by Up or a click, and no item has been selected or given the cursor since.
     fn parent_row_focused(&self, cx: &App) -> bool {
-        self.parent_focus && self.cursor.is_none() && self.selected.is_empty() && self.renaming.is_none() && self.has_parent_row(cx)
+        parent_row_holds_keyboard(self.parent_focus, self.cursor.is_none(), self.selected.is_empty(), self.tc_on, self.renaming.is_none())
+            && self.has_parent_row(cx)
     }
 
-    /// The keyboard goes onto the ".." row (Up from the first item, a click on the row). It is never selected: the items are let go.
+    /// The keyboard goes onto the ".." row (Up from the first item, a click on the row). It is never selected: the items are let go,
+    /// except the marks of Total Commander's keys (Settings → `tc_keys`), which the arrows never take off.
     fn focus_parent_row(&mut self, cx: &mut Context<Self>) {
-        self.selected.clear();
+        if !self.tc_on {
+            self.selected.clear();
+        }
         self.cursor = None;
         self.focus_walk = false;
         self.parent_focus = true;
@@ -3690,6 +3735,11 @@ impl FolderView {
             self.sequence_labels.clear();
             self.sequence_width = COL_W;
             self.sequence_tile_width = px(0.);
+            // (issue 3669: the grouped rows belong to the old listing. Keeping them lets Photos read
+            // visible indices that are already gone while the next folder loads)
+            self.rows.clear();
+            self.row_of_vi.clear();
+            self.photo_layout = None;
             self.selected.clear();
             self.cursor = None;
             self.anchor = None;
@@ -5684,12 +5734,8 @@ impl FolderView {
 
     /// Items a command acts on: the marked ones, else (Total Commander's keys) the one under the cursor. Entry numbers, in order.
     fn acted_on(&self) -> Vec<u32> {
-        let mut v: Vec<u32> = self.selected.iter().copied().collect();
-        if v.is_empty() && self.tc_on {
-            v.extend(self.cursor.and_then(|c| self.visible.get(c)).copied());
-        }
-        v.sort_unstable();
-        v
+        let under_cursor = self.cursor.and_then(|c| self.visible.get(c)).copied();
+        acted_on_of(&self.selected, self.tc_on, under_cursor)
     }
 
     /// Moves the keyboard focus (the outline) without touching the selection: the Explorer walk with Ctrl+arrows, whose
@@ -7882,6 +7928,20 @@ impl FolderView {
         self.acted_on().into_iter().filter_map(|i| self.path_of(i)).collect()
     }
 
+    /// What F5, F6 and "to the other pane" copy or move: the selection's paths, or in a shell folder (a phone) the items' parsing
+    /// names, which Windows' engine takes (such items have no file-system path).
+    pub fn transfer_sources(&self) -> Vec<PathBuf> {
+        if matches!(self.location(), Location::Shell { .. }) {
+            return self
+                .acted_on()
+                .into_iter()
+                .filter_map(|i| self.shell_items.get(i as usize))
+                .map(|c| c.fs_path.clone().unwrap_or_else(|| PathBuf::from(&c.parsing)))
+                .collect();
+        }
+        self.selection_paths()
+    }
+
     /// The marked items' paths only (what the script interface tells: no item under the cursor stands in for them).
     pub fn marked_paths(&self) -> Vec<PathBuf> {
         let mut v: Vec<u32> = self.selected.iter().copied().collect();
@@ -8832,9 +8892,9 @@ impl FolderView {
 
     /// The selected items of a shell folder, in list order.
     pub(crate) fn selection_shell(&self) -> Vec<rf_win::shellfolder::ShellChild> {
-        let mut v: Vec<u32> = self.selected.iter().copied().collect();
-        v.sort_unstable();
-        v.into_iter().filter_map(|i| self.shell_items.get(i as usize).cloned()).collect()
+        // (as on a disk: with Total Commander's keys and nothing marked, the item under the cursor; such an item has no path to be
+        // found by, so it is taken from its place in the shell list)
+        self.acted_on().into_iter().filter_map(|i| self.shell_items.get(i as usize).cloned()).collect()
     }
 
     /// The item's new path when it was just renamed and the rename has not landed on the disk yet.
@@ -9323,7 +9383,7 @@ impl FolderView {
                             if ix == NAME_COL {
                                 this.fit_name_col(window, cx);
                             } else {
-                                this.reset_col_width(ix, cx);
+                                this.reset_col_width(ix, window, cx);
                             }
                             return;
                         }
@@ -9547,35 +9607,71 @@ impl FolderView {
         cx.notify();
     }
 
+    /// The Location column fitted to the folder paths shown (issue 3738): resetting it to the automatic share of the free width
+    /// never fitted its content, because that share is not measured from the paths and the column is not in the measured set the
+    /// other columns use (`auto_cols.rs`).
+    fn fit_location_col(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.col_drag = None;
+        self.location_live = None;
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        // (the longest paths by their letters: measuring every one of 100 000 would hold the frame, as in `fit_name_col`)
+        let mut paths: Vec<String> = self.visible.iter().filter_map(|&i| self.parent_of(i)).map(|d| d.to_string_lossy().into_owned()).collect();
+        // the header word itself must stay whole when every path shown is short
+        paths.push(t!("Konum").to_string());
+        paths.sort();
+        paths.dedup();
+        paths.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
+        let widest = paths
+            .iter()
+            .take(400)
+            .map(|n| f32::from(window.text_system().layout_line(n.as_str(), size, &[style.to_run(n.len())], None).width))
+            .fold(0., f32::max);
+        self.update_cols(cx, |c| c.location_width = location_fit_width(widest));
+        cx.notify();
+    }
+
     /// Every column fitted at once (discussion 906, "Size all columns to fit", as Explorer's header menu has it): the Name column to
-    /// the longest name, the others to their stock width, which for most of them is "as wide as the content" (`auto_cols.rs`).
+    /// the longest name, the Location column to the longest folder path, the others to their stock width, which for most of them is
+    /// "as wide as the content" (`auto_cols.rs`).
     fn fit_all_cols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.col_live = None;
         self.location_live = None;
         self.col_dragged = 0;
         self.col_save_gen += 1;
+        let search = self.is_search();
         let d = crate::settings::ColumnPrefs::default();
         self.update_cols(cx, |c| {
             c.widths = d.widths;
             c.extra_widths = d.extra_widths;
             c.git_widths = d.git_widths;
-            c.location_width = d.location_width;
+            if !search {
+                c.location_width = d.location_width;
+            }
             c.modified_age_width = d.modified_age_width;
         });
         self.fit_name_col(window, cx);
+        if search {
+            self.fit_location_col(window, cx);
+        }
     }
 
-    /// The column at `ix` gets its stock width again, which for most columns means "as wide as its content" (`auto_cols.rs`).
-    fn reset_col_width(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// The column at `ix` gets its stock width again, which for most columns means "as wide as its content" (`auto_cols.rs`). The
+    /// Location column is measured from the folder paths shown instead (issue 3738).
+    fn reset_col_width(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.col_drag = None;
         self.col_live = None;
         self.col_dragged = 0;
         self.col_save_gen += 1;
         if ix == LOCATION_COL {
-            // back to sharing the free width with the Name column
-            self.location_live = None;
-            self.update_cols(cx, |c| c.location_width = 0);
-            cx.notify();
+            if self.is_search() {
+                self.fit_location_col(window, cx);
+            } else {
+                // back to sharing the free width with the Name column
+                self.location_live = None;
+                self.update_cols(cx, |c| c.location_width = 0);
+                cx.notify();
+            }
             return;
         }
         let d = crate::settings::ColumnPrefs::default();
@@ -12100,13 +12196,31 @@ mod tile_tests {
 
     #[test]
     fn the_location_column_keeps_the_width_it_was_dragged_to() {
-        use super::location_width_now;
+        use super::{location_fit_width, location_width_now};
         // issue 2417: no drag yet, so the automatic share of the free width holds
         assert_eq!(location_width_now(None, 0, 300.), 300.);
         // a width the user dragged it to holds over the automatic share
         assert_eq!(location_width_now(None, 420, 300.), 420.);
         // while the divider is in the hand the live width wins over both
         assert_eq!(location_width_now(Some(250.), 420, 300.), 250.);
+        // issue 3738: fitting adds the cell padding and a little air to the widest path shown
+        assert_eq!(location_fit_width(200.), 228);
+        // and stays inside the range the divider can be dragged to
+        assert_eq!(location_fit_width(0.), 70);
+        assert_eq!(location_fit_width(2000.), 1000);
+    }
+
+    #[test]
+    fn a_phone_item_under_the_cursor_is_acted_on_when_nothing_is_marked() {
+        // a phone's item has no path: Delete, F8 and Shift+Del reach it through its place in the shell list (`selection_shell`)
+        use std::collections::HashSet;
+        let none: HashSet<u32> = HashSet::new();
+        let marked: HashSet<u32> = [5, 2].into_iter().collect();
+        assert_eq!(super::acted_on_of(&none, true, Some(3)), vec![3]);
+        assert_eq!(super::acted_on_of(&none, false, Some(3)), Vec::<u32>::new());
+        assert_eq!(super::acted_on_of(&none, true, None), Vec::<u32>::new());
+        assert_eq!(super::acted_on_of(&marked, true, Some(3)), vec![2, 5]);
+        assert_eq!(super::acted_on_of(&marked, false, Some(3)), vec![2, 5]);
     }
 
     #[test]
@@ -12203,6 +12317,17 @@ fn typing_starts_search(to_search: bool, to_filter: bool, has_path: bool, in_she
         return None;
     }
     Some(to_search && !in_shell)
+}
+
+/// The entry numbers a command acts on, in order: the marked ones, else (`cursor_acts`: Total Commander's keys, the list has the
+/// keyboard) the one under the cursor. Pure.
+fn acted_on_of(selected: &HashSet<u32>, cursor_acts: bool, under_cursor: Option<u32>) -> Vec<u32> {
+    let mut v: Vec<u32> = selected.iter().copied().collect();
+    if v.is_empty() && cursor_acts {
+        v.extend(under_cursor);
+    }
+    v.sort_unstable();
+    v
 }
 
 fn shell_items_have_paths(items: &[rf_win::shellfolder::ShellChild]) -> bool {
@@ -14227,7 +14352,7 @@ fn link_marked(icon: AnyElement, size: Pixels, link: bool, overlay: Option<Arc<g
         // (in the corner of a big tile at most a 48 px icon's overlay: drawn the tile's size, a mark meant for a small corner covered
         // half the folder)
         .when_some(overlay, |d, im| d.child(img(im).absolute().left_0().bottom_0().size(overlay_box(size))))
-        .when(link, |d| d.child(
+        .when(link && !crate::settings::shortcut_arrows_hidden(), |d| d.child(
             div()
                 .absolute()
                 .left(px(-1.))
@@ -14370,6 +14495,12 @@ fn valid_item_drop(sources: &[PathBuf], target: &std::path::Path, is_dir: bool) 
     }
 }
 
+/// Whether the keyboard is on the ".." row: it was put there and no item has the cursor since. Marked items let it stay only in
+/// Total Commander's keys (`tc_keys`), where the cursor moves over the marks; otherwise a selection means the keyboard is on items.
+fn parent_row_holds_keyboard(put_there: bool, no_cursor: bool, no_marks: bool, tc_keys: bool, not_renaming: bool) -> bool {
+    put_there && no_cursor && (no_marks || tc_keys) && not_renaming
+}
+
 /// Whether a list shows the ".." row (Settings → `parent_row`, a Total Commander habit): in a real folder, whose Up goes somewhere
 /// (the drive's root goes to This PC, a share to its server, an archive's top to the folder it is in). Not in search results, the
 /// Recycle Bin, a shell place (a phone, This PC) or Home, where Up is no step to a folder above.
@@ -14379,7 +14510,7 @@ fn shows_parent_row(on: bool, loc: &Location) -> bool {
 
 #[cfg(test)]
 mod parent_row_tests {
-    use super::shows_parent_row;
+    use super::{parent_row_holds_keyboard, shows_parent_row};
     use rf_core::Location;
     use std::path::PathBuf;
 
@@ -14394,6 +14525,22 @@ mod parent_row_tests {
         assert!(!shows_parent_row(true, &Location::RecycleBin));
         let search = Location::Search { root: PathBuf::from(r"C:\Users"), query: "x".into() };
         assert!(!shows_parent_row(true, &search), "search results are no folder");
+    }
+
+    /// With Total Commander's keys, Up from the first item puts the keyboard on ".." although items are marked (the marks stay);
+    /// without them a selection still means the keyboard is on items.
+    #[test]
+    fn the_parent_row_keeps_the_keyboard_over_marks_only_in_total_commanders_keys() {
+        // put there, no cursor, nothing marked: held with or without the keys
+        assert!(parent_row_holds_keyboard(true, true, true, false, true));
+        assert!(parent_row_holds_keyboard(true, true, true, true, true));
+        // items marked: held in Total Commander's keys, not otherwise
+        assert!(parent_row_holds_keyboard(true, true, false, true, true));
+        assert!(!parent_row_holds_keyboard(true, true, false, false, true));
+        // an item with the cursor, a rename, or never put there: not held
+        assert!(!parent_row_holds_keyboard(true, false, false, true, true));
+        assert!(!parent_row_holds_keyboard(true, true, true, true, false));
+        assert!(!parent_row_holds_keyboard(false, true, true, true, true));
     }
 }
 
@@ -15161,5 +15308,14 @@ mod rtl_lines_tests {
         let stuck = rtl_lines("اب ابجدهوزحطيكلمنسعفص جد", px(100.), 4, &width);
         assert_eq!(stuck.len(), 2, "{stuck:?}");
         assert_eq!(stuck[0], "اب");
+    }
+
+    /// Issue 3462: the hover card gives a long right-to-left name three lines, in reading order, the
+    /// beginning of the name on the first row (GPUI's own wrapping put the end there).
+    #[test]
+    fn a_hover_card_name_keeps_its_lines_in_reading_order() {
+        let width = |s: &str| px(10. * s.chars().count() as f32);
+        let name = "اب جد هوز حطي كلمن سعفص قرشت";
+        assert_eq!(rtl_lines(name, px(100.), 3, &width), ["اب جد هوز", "حطي كلمن", "سعفص قرشت"]);
     }
 }
