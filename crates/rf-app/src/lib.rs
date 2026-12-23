@@ -103,6 +103,7 @@ mod launch_prefetch;
 mod logfile;
 mod layouts;
 pub mod look;
+mod sequence;
 mod image_cache;
 #[cfg(windows)]
 pub mod video_thumb;
@@ -152,6 +153,7 @@ mod usb_hotkey;
 mod transfer_view;
 mod tags;
 mod undo;
+mod pen_scroll;
 mod preview;
 mod preview_trace;
 mod program_launch;

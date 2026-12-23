@@ -263,7 +263,7 @@ enum SettingsContent {
             return pick(a, ["Theme", "Window material", "Surface wash", "Accent colour", "Icons", "App icon", "Font", "Text size", "Interface scale"])
                 + [.section(String(localized: "File list background"))] + pick(a, ["Background colour", "Background picture", "Picture visibility"])
         case .window:
-            return pick(appearancePool(), ["Animations", "Show scroll bars", "Compact window", "Compact items", "Alternating row colors", "Show the status bar"])
+            return pick(appearancePool(), ["Animations", "Show scroll bars", "Always show scroll bars", "Pen scrolling", "Compact window", "Compact items", "Alternating row colors", "Show the status bar"])
         case .bars:
             let a = appearancePool()
             return pick(a, ["Show the command bar", "Bookmarks bar"]) + [.section(String(localized: "Command bar buttons"))]
@@ -284,7 +284,7 @@ enum SettingsContent {
             return pick(generalPool(), ["Dual pane orientation", "Dual pane: each pane shows its path", "Dual pane: both panes' folders on the tab"])
         case .view:
             return pick(filesPool(), [
-                "Show hidden items", "Show macOS system files", "Show file extensions", "Show thumbnails", "Mark videos",
+                "Show hidden items", "Show macOS system files", "Group image sequences", "Show file extensions", "Show thumbnails", "Mark videos",
                 "Name lines in the grid", "Show selection check boxes", "Show details on hover", "Thumbnails in the Details list",
             ])
         case .layout:
@@ -395,6 +395,10 @@ enum SettingsContent {
     static func filesPool() -> [SettingsRow] {
             return [
                 .section(String(localized: "View")),
+                .card(
+                    title: String(localized: "Group image sequences"), detail: String(localized: "Show numbered images together. File operations apply to the first frame."),
+                    icon: "eye",
+                    control: .toggle(get: { AppSettings.groupSequences }, set: { AppSettings.groupSequences = $0 })),
                 .card(
                     title: String(localized: "Show hidden items"), detail: String(localized: "Items whose name starts with a dot, and items hidden with “chflags hidden”."),
                     icon: "eye-off",

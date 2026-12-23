@@ -6,6 +6,7 @@ use crate::gpui_platform_windows;
 use crate::t;
 use std::path::{Path, PathBuf};
 
+use crate::pen_scroll::PenScroll;
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
@@ -8943,7 +8944,10 @@ impl Workspace {
         let scrollbar_thumb_hover = wash(0.541, 0.608);
         let no_fill = gpui_kit::hsla(0., 0., 0., 0.);
         let sidebar_scroll = self.side_tree.scroll_handle().clone();
-        let sidebar_scrollable = sidebar_scroll.max_offset().y > px(0.);
+        // The handle only knows the final extent after layout. Let the scrollbar measure
+        // the first frame too, so a pen user can grab it before scrolling.
+        let bars = cx.global::<crate::settings::Settings>().show_scrollbar;
+        let sidebar_scrollable = bars && sidebar_scroll.max_offset().y > px(0.);
         // The Windows look's wide scrollbar with its track and arrows only where Windows itself draws scrollbars always (Settings ›
         // Accessibility › Visual effects); otherwise the thin one that shows while scrolling, as Explorer's own and our list's (issue
         // 419: it stood there wide whatever that setting said). Not on the rail, which keeps no room for it.
@@ -8987,6 +8991,7 @@ impl Workspace {
             .when((!metrics || rail) && !extra_compact, |d| d.gap_0p5())
             .overflow_y_scroll()
             .track_scroll(&sidebar_scroll)
+            .pen_scroll(&sidebar_scroll, None)
             // (the rail keeps no room for the scrollbar: on a strip 56 px wide those 20 px and the 8 on the right put the icons, the
             // drives' letters and the dividers off its middle, as in the Open / Save dialog, which starts on the rail)
             .when(explorer_look && !rail, |d| d.pl(px(2.)).pr_2().py_2().scrollbar_width(px(bar_room)))
@@ -9625,7 +9630,7 @@ impl Workspace {
                     .children((!rail).then(|| self.tree_sideways_bar(if classic_bar { 20. } else { 0. }, scrollbar_thumb, scrollbar_thumb_hover, cx)).flatten())
                     // the thin scrollbar, in every look, only while there is something to scroll (issue 229: it stood there with nothing
                     // to scroll, a thumb drawn on an empty track; issue 419: outside the Windows look the sidebar had none at all)
-                    .when(sidebar_scrollable && !classic_bar, |d| {
+                    .when(bars && !classic_bar, |d| {
                         d.child(
                             gpui_kit::component::scroll::Scrollbar::vertical(&sidebar_scroll)
                                 .id(if rail { "sidebar-scrollbar-rail" } else { "sidebar-scrollbar" })
@@ -12110,8 +12115,8 @@ impl Render for Workspace {
             // name) takes the keyboard, and the rename box closed (issue 653: Tab renaming stopped with the preview pane open). It
             // follows once the rename ends.
             if self.active_tab().read(cx).renaming.is_none() {
-                let target = self.active_tab().read(cx).preview_target();
-                self.preview.update(cx, |pv, cx| pv.set_target(target, cx));
+                let (target, label) = self.active_tab().read(cx).pane_target();
+                self.preview.update(cx, |pv, cx| pv.set_pane_target(target, label, cx));
             }
             let pair = self.preview_pair(cx);
             self.preview.update(cx, |pv, cx| pv.set_pair(pair, cx));

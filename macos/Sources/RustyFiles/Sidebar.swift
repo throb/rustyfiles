@@ -148,6 +148,7 @@ final class SidebarView: FlippedView {
     }
 
     private let scroll = NSScrollView()
+    func applyScrollBars() { scroll.applyBrowserBars() }
     /// The scrolled content: the lens, and over it the items.
     private let document = FlippedView()
     /// A row's lens: 32 high, so rounded 14 (glass.rs `LENS_MAX_RADIUS`).
@@ -162,7 +163,7 @@ final class SidebarView: FlippedView {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
+        applyScrollBars()
         document.addSubview(lens)
         document.addSubview(list)
         lens.isHidden = true

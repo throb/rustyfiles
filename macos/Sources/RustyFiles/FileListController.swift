@@ -54,6 +54,16 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     let header = ListHeaderView()
     let table = FileTableView()
     let status = StatusBarView()
+    private var sequences: [String:String] = [:]
+    private var labelWidth: CGFloat = 0
+    private var cellSize: NSSize {
+        var size = viewMode.cellSize
+        if labelWidth > 0 {
+            size.width = max(size.width, labelWidth + (viewMode == .cards ? 104 : 60))
+        }
+        return size
+    }
+    private var mediaPanel: NSPanel?
     private let scroll = SwipeScrollView()
     let tiles = TileCollectionView()
     private let tileLayout = NSCollectionViewFlowLayout()
@@ -263,17 +273,13 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         message.isHidden = true
 
         [commandBar, header, scroll, tileScroll, status, message, searchSpinner, previewPane, previewHandle, shelfPane].forEach(card.addSubview)
-        for col in millerLeft + [millerNext] {
-            col.isHidden = true
-            col.icon = { [weak self] item, path in self?.display.icon(item, path: path) ?? NSImage() }
-            col.onOpenFolder = { [weak self] u in (self?.onColumnFolder ?? self?.onOpenFolder)?(u) }
-            col.onPick = { [weak self] u in (self?.onColumnFile ?? self?.onReveal)?(u) }
-            col.onMenu = { [weak self] u, isDir, isPackage in self?.sideColumnMenu(u, isDir: isDir, isPackage: isPackage) }
-            col.onOpenInNewTab = { [weak self] u in self?.onOpenInNewTab?(u) }
-            card.addSubview(col)
-        }
-        millerDivider.isHidden = true
-        card.addSubview(millerDivider)
+        pathScroll.isHidden = true
+        pathScroll.hasHorizontalScroller = true
+        pathScroll.identifier = .init("folder-path-scroll")
+        pathScroll.drawsBackground = false
+        pathScroll.documentView = pathStrip
+        card.addSubview(pathScroll)
+        configureColumn(millerNext)
         shelfPane.isHidden = true
         shelfPane.onClose = { [weak self] in self?.shelfShown = false }
         status.onGit = { [weak self] info, view, rect in
@@ -312,10 +318,62 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     // MARK: preview pane
 
     let previewPane = PreviewPane()
-    /// Columns: the two parents at the left (farthest first) and the selected folder's column.
-    let millerLeft = [MillerColumn(), MillerColumn()]
+    private let pathScroll = NSScrollView()
+    private let pathStrip = FlippedView()
+    private var revealPath = true
+    private var columnWidths: [String: CGFloat] = [:]
+    private var dividers: [MillerDivider] = []
+    private(set) var millerLeft: [MillerColumn] = []
     let millerNext = MillerColumn()
-    private let millerDivider = MillerDivider()
+
+    private func configureColumn(_ col: MillerColumn) {
+        col.isHidden = true
+        col.icon = { [weak self] item, path in self?.display.icon(item, path: path) ?? NSImage() }
+        col.onOpenFolder = { [weak self] u in (self?.onColumnFolder ?? self?.onOpenFolder)?(u) }
+        col.onPick = { [weak self] u in (self?.onColumnFile ?? self?.onReveal)?(u) }
+        col.onMenu = { [weak self] u, isDir, isPackage in self?.sideColumnMenu(u, isDir: isDir, isPackage: isPackage) }
+        col.onOpenInNewTab = { [weak self] u in self?.onOpenInNewTab?(u) }
+        pathStrip.addSubview(col)
+    }
+
+    private func layoutPath(_ rect: NSRect) {
+        pathScroll.frame = rect
+        let height = pathScroll.contentSize.height
+        var columns = millerLeft.compactMap { col -> (NSView, String, CGFloat)? in
+            guard let dir = col.dir else { return nil }
+            return (col, dir.path, col.fittedWidth)
+        }
+        columns.append((scroll, url?.path ?? "", max(ColumnMetrics.width, labelWidth+78)))
+        if let next = millerNext.dir { columns.append((millerNext, next.path, millerNext.fittedWidth)) }
+        millerNext.isHidden = millerNext.dir == nil
+        while dividers.count < columns.count {
+            let divider = MillerDivider()
+            dividers.append(divider)
+            pathStrip.addSubview(divider)
+        }
+        for divider in dividers { divider.isHidden = true }
+        var x: CGFloat = 0
+        for (i, entry) in columns.enumerated() {
+            let (view, path, fit) = entry
+            let width = columnWidths[path] ?? fit
+            view.frame = NSRect(x: x, y: 0, width: width, height: height)
+            view.isHidden = false
+            x += width
+            let divider = dividers[i]
+            divider.isHidden = false
+            divider.frame = NSRect(x: x-6, y: 0, width: 6, height: height)
+            divider.width = width
+            divider.resize = { [weak self] value in
+                self?.columnWidths[path] = value.map { max(145, min(1500, $0)) }
+                self?.card.needsLayout = true
+            }
+        }
+        pathStrip.frame.size = NSSize(width: max(rect.width, x), height: height)
+        if revealPath && rect.width > 0 {
+            revealPath = false
+            pathStrip.scroll(NSPoint(x: max(0, min(scroll.frame.minX, x-rect.width)), y: 0))
+        }
+    }
 
     /// The open folder's parents and the selected folder, in the side columns.
     func updateMillerColumns() {
@@ -329,21 +387,23 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         // loop below never stopped at "/" and the Columns view listed "/" in two side columns.
         if !AppSettings.columnViewStartAtFolder {
             var child = URL(fileURLWithPath: url.path, isDirectory: true)
-            for _ in 0..<2 {
+            while child.path != "/" {
                 let parent = child.deletingLastPathComponent()
                 guard parent.path != child.path else { break }
                 chain.insert((parent, child.lastPathComponent), at: 0)
                 child = parent
             }
         }
-        for (i, col) in millerLeft.enumerated() {
-            let k = i - (millerLeft.count - chain.count)
-            if k >= 0 {
-                col.show(chain[k].0, showHidden: showHidden)
-                col.marked = chain[k].1
-            } else {
-                col.show(nil, showHidden: showHidden)
-            }
+        while millerLeft.count > chain.count { millerLeft.removeLast().removeFromSuperview() }
+        while millerLeft.count < chain.count {
+            let col = MillerColumn()
+            configureColumn(col)
+            millerLeft.append(col)
+        }
+        revealPath = true
+        for (col, item) in zip(millerLeft, chain) {
+            col.show(item.0, showHidden: showHidden)
+            col.marked = item.1
         }
         updateMillerNext()
         card.needsLayout = true
@@ -358,6 +418,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             next = URL(fileURLWithPath: p)
         }
         if next != millerNext.dir {
+            revealPath = true
             millerNext.show(next, showHidden: showHidden)
             card.needsLayout = true
         }
@@ -416,7 +477,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         guard previewShown, archive == nil, folder != nil else { return previewPane.show(nil) }
         let row = viewMode == .details && selectedRows.contains(table.selectedRow) ? table.selectedRow : selectedRows.first
         guard let row, let p = folder?.childPath(row: UInt32(row)) else { return previewPane.show(nil) }
-        previewPane.show(URL(fileURLWithPath: p))
+        let url = URL(fileURLWithPath: p)
+        previewPane.show(url, sequence: sequences[url.lastPathComponent])
     }
 
     private func layoutCard() {
@@ -456,28 +518,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         header.frame = NSRect(x: 0, y: barH, width: b.width, height: Metrics.headerHeight)
         let top = barH + Metrics.headerHeight
         status.frame = NSRect(x: 0, y: b.height - statusH, width: b.width, height: Metrics.statusBarHeight)
-        scroll.frame = NSRect(x: 0, y: top, width: b.width, height: b.height - statusH - top)
-        millerDivider.isHidden = true
         if viewMode == .columns && !pageShown {
-            // the parents that fit at the left, the open folder's column, then the next one
-            let w = ColumnMetrics.width, h = b.height - statusH - barH
-            let next = millerNext.dir != nil
-            let fit = max(min(millerLeft.filter { $0.dir != nil }.count, Int((b.width - w * (next ? 2 : 1)) / w)), 0)
-            var x: CGFloat = 0
-            for (i, col) in millerLeft.enumerated() {
-                let shown = col.dir != nil && i >= millerLeft.count - fit
-                col.isHidden = !shown
-                if shown {
-                    col.frame = NSRect(x: x, y: barH, width: w, height: h)
-                    x += w
-                }
-            }
-            scroll.frame = NSRect(x: x, y: barH, width: w, height: h)
-            x += w
-            millerDivider.frame = NSRect(x: x - 1, y: barH, width: 1, height: h)
-            millerDivider.isHidden = false
-            millerNext.isHidden = !next
-            millerNext.frame = NSRect(x: x, y: barH, width: max(w, b.width - x), height: h)
+            layoutPath(NSRect(x: 0, y: barH, width: b.width, height: max(0,b.height-statusH-barH)))
+        } else if !pageShown {
+            scroll.frame = NSRect(x: 0, y: top, width: b.width, height: b.height - statusH - top)
         }
         tileScroll.frame = NSRect(x: 0, y: barH, width: b.width, height: b.height - statusH - barH)
         if listByColumns {
@@ -500,7 +544,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 tileLayout.invalidateLayout()
             }
             // as many columns as fit, left-aligned with 4 between them (not spread out)
-            let cellW = viewMode.cellSize.width
+            let cellW = cellSize.width
             let cols = max(Int((b.width - 2 * TileMetrics.padX + TileMetrics.gap) / (cellW + TileMetrics.gap)), 1)
             let used = CGFloat(cols) * (cellW + TileMetrics.gap) - TileMetrics.gap
             let right = max(b.width - TileMetrics.padX - used, TileMetrics.padX)
@@ -638,10 +682,18 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         // Columns: the list is the open folder's column, its name only, beside the others
         for c in table.tableColumns where c.identifier.rawValue != ListColumn.name.rawValue { c.isHidden = columns }
         (millerLeft + [millerNext]).forEach { $0.isHidden = !columns }
-        if columns { updateMillerColumns() }
+        pathScroll.isHidden = !columns
+        if columns {
+            if scroll.superview !== pathStrip { pathStrip.addSubview(scroll) }
+            scroll.horizontalParent = pathScroll
+            updateMillerColumns()
+        } else {
+            scroll.horizontalParent = nil
+            if scroll.superview !== card { card.addSubview(scroll, positioned: .below, relativeTo: header) }
+        }
         card.needsLayout = true
         // the grid's cells take the style's size
-        let size = viewMode.cellSize
+        let size = cellSize
         if tileLayout.itemSize != size {
             tileLayout.itemSize = size
             tileLayout.invalidateLayout()
@@ -734,7 +786,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// Everything the file browser shows, hidden while a full-card page (Settings, Home, Disk usage) is up.
     private func hideBrowserViews() {
         ([commandBar, header, scroll, tileScroll, status, message, privacyButton] as [NSView]
-            + millerLeft + [millerNext, millerDivider]).forEach { $0.isHidden = true }
+            + millerLeft + [millerNext, pathScroll]).forEach { $0.isHidden = true }
     }
 
     func showSettings(page: SettingsPage? = nil) {
@@ -859,6 +911,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         case "foldersFirst":
             foldersFirst = AppSettings.foldersFirst
             rearrange()
+        case "groupSequences":
+            rearrange()
+            updateMillerColumns()
+            updatePreview()
         case "showHidden":
             showHidden = AppSettings.showHidden
         case "packageExtensions":
@@ -891,7 +947,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             groupBy = AppSettings.groupBy
             rearrange()
             rememberLayout()
-        case "showScrollBars":
+        case "showScrollBars", "alwaysShowBars":
             applyScrollBars()
         case "previewDetails":
             previewPane.needsLayout = true
@@ -2467,7 +2523,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             cell.topInset = groupTitles[row] == nil ? 0 : GroupMetrics.header
             cell.showsBox = AppSettings.selectionBoxes
             cell.checked = tableView.selectedRowIndexes.contains(row)
-            cell.textField?.stringValue = display.name(item)
+            cell.textField?.stringValue = sequences[item.name] ?? display.name(item)
             cell.textField?.textColor = Palette.of(tableView).text
             if renaming?.row != row, let f = cell.textField { Self.plainLabel(f) }
             let path = folder.childPath(row: UInt32(row)) ?? ""
@@ -2699,6 +2755,22 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private var previewURLs: [URL] = []
 
     func toggleQuickLook() {
+        if let panel = mediaPanel, panel.isVisible {
+            panel.close()
+            return
+        }
+        if archive == nil, selectedURLs.count == 1, let url = selectedURLs.first,
+            sequences[url.lastPathComponent] != nil || MediaPreview.models.contains(url.pathExtension.lowercased()) {
+            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 860, height: 660),
+                styleMask: [.titled,.closable,.resizable], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.title = sequences[url.lastPathComponent] ?? url.lastPathComponent
+            panel.contentView = MediaPreview(url: url)
+            panel.center()
+            panel.makeKeyAndOrderFront(nil)
+            mediaPanel = panel
+            return
+        }
         guard let panel = QLPreviewPanel.shared() else { return }
         if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
             panel.orderOut(nil)
@@ -2865,10 +2937,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 while start < n {
                     var most: CGFloat = 0
                     for r in start..<min(start + rows, n) {
-                        if let item = folder.item(row: UInt32(r)) { most = max(most, Draw.textWidth(display.name(item), font: font)) }
+                        if let item = folder.item(row: UInt32(r)) { most = max(most, Draw.textWidth(sequences[item.name] ?? display.name(item), font: font)) }
                     }
                     // the icon, the gaps and the padding (LIST_CELL_CHROME), within 140…460
-                    widths.append(min(max(ceil(most) + 8 + 20 + 8 + 8 + 12, 140), 460))
+                    widths.append(min(max(ceil(most) + 8 + 20 + 8 + 8 + 12, 140), max(460,labelWidth + 60)))
                     start += rows
                 }
             }
@@ -2879,7 +2951,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> NSSize {
-        let size = viewMode.cellSize
+        let size = cellSize
         guard listByColumns else { return size }
         return NSSize(width: listColumnWidth(indexPath.item / listRowsPerColumn), height: size.height)
     }
@@ -2930,7 +3002,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let tile = item.tile
         tile.style = viewMode
         if renaming?.row != row { Self.plainLabel(tile.label) }
-        tile.label.stringValue = display.name(entry)
+        tile.label.stringValue = sequences[entry.name] ?? display.name(entry)
         if viewMode == .cards {
             var facts = [display.kind(entry)]
             if !entry.isDir { facts.append(display.size(entry)) }
@@ -3208,9 +3280,12 @@ extension FileListController {
 extension FileListController {
     /// Appearance › Show scroll bars.
     func applyScrollBars() {
-        for s in [scroll, tileScroll] {
-            s.hasVerticalScroller = AppSettings.showScrollBars
-        }
+        scroll.applyBrowserBars()
+        tileScroll.applyBrowserBars(horizontal: true)
+        pathScroll.applyBrowserBars(vertical: false, horizontal: true)
+        for side in millerLeft + [millerNext] { side.applyBrowserBars() }
+        previewPane.applyScrollBars()
+        card.needsLayout = true
     }
 }
 
@@ -3253,6 +3328,12 @@ extension FileListController {
         }
         folder.arrange(column: column, ascending: asc, foldersFirst: first, showHidden: showHidden, filter: filter,
             thenColumn: within, thenAscending: ascending)
+        sequences = AppSettings.groupSequences && archive == nil && !isGathered && filter.isEmpty
+            ? folder.groupSequences() : [:]
+        labelWidth = ceil(sequences.values.map { Draw.textWidth($0, font: Metrics.textSmMedium) }.max() ?? 0)
+        table.tableColumns.first?.minWidth = max(120 + ListGeometry.lead, labelWidth + 78)
+        tileLayout.invalidateLayout()
+        card.needsLayout = true
         foldGroups(folder)
         // the header marks the column picked (the one sorting inside the groups, when grouped)
         header.sortKey = within == nil ? (groupBy.column ?? sortKey) : sortKey

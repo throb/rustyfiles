@@ -191,7 +191,7 @@ const FIELD_NAMES: &[&str] = &[
     "ctrl_9_last_tab", "pages_in_new_tab", "item_hover_details", "launch_in_new_window", "reuse_window_on_launch", 
     "sessions_in_this_window", "dual_pane_new_tabs", "reveal_single_pane", "dual_pane_close", 
     "dual_pane_vertical", "dual_pane_paths", "pane_nav_buttons", "dual_pane_tab_titles", "dual_pane_tab_card", "dual_pane_split", "menu",
-    "convert_defaults", "smooth_scroll", "show_scrollbar", "scrollbar_always", "icon_theme", 
+    "convert_defaults", "smooth_scroll", "show_scrollbar", "scrollbar_always", "pen_scroll", "icon_theme",
     "icon_theme_pack", "animations", "windows_file_explorer_theme", "menu_material", 
     "compact_window", "explorer_metrics", "compact_menus", "commandbar_over_list", 
     "commandbar_on_home", "commandbar_on_home_explorer_look", "picker_search_everywhere", 
@@ -201,7 +201,7 @@ const FIELD_NAMES: &[&str] = &[
     "hg_refraction", "hg_saturation", "hg_surface", "hg_freeze_behind", "font", "text_percent", 
     "seasonal_decor", "seasonal_desktop_snow", "seasonal_snow_density", "seasonal_snow_amount", "seasonal_snow_size", "seasonal_snow_speed", "seasonal_snow_sway", "seasonal_notice", "seasonal_strip_seen", "show_toolbar", "show_statusbar", 
     "statusbar_media_duration", "sync_layout", "default_sort", "default_sort_desc", "default_sort_then", 
-    "default_group", "folders_first", "files_first", "columns", "show_system_files", 
+    "default_group", "folders_first", "files_first", "columns", "group_sequences", "show_system_files",
     "show_dot_files", "show_thumbnails", "list_thumbnails", "windows_placeholder_icons", 
     "windows_preview_icons", "bookmarks_bar", "bookmarks_live_drag", "bookmarks_bar_tab_height", 
     "show_overlays", "show_checkboxes", "state_api", "single_click", "open_folders_in_new_tab", 
@@ -213,7 +213,7 @@ const FIELD_NAMES: &[&str] = &[
     "select_previous_on_up", "decimal_sizes", "binary_prefixes", "calculate_folder_sizes", 
     "preview_folder_size_on_request", "folder_sizes_on_network", "folder_sizes_everything", 
     "duplicates_min_mb", "folder_size_on_disk", "fast_file_ops", "copy_disk_kinds", "fast_recycle", 
-    "copy_verify", "wsl_drop_zone", "copy_speed_limit", "copy_queue_one", "transfer_progress", "status_clear_hours", 
+    "copy_verify", "wsl_drop_zone", "copy_speed_limit", "copy_queue_one", "copy_threads", "transfer_progress", "status_clear_hours",
     "thumb_cache_mb", "thumb_disk_cache", "thumb_disk_mb", "show_libraries", 
     "sidebar_user_folders", "hd_pinned_top", "hd_own_window", "sidebar_bin_in_list", 
     "sidebar_recycle_place", "recycle_pin_position", "addons_auto_update", "sidebar_drive_space", 
@@ -262,17 +262,17 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::GeneralBackup, &[]),
     (Sub::GeneralSeasonal, &["seasonal_decor", "seasonal_decor_no_dock", "seasonal_desktop_snow", "seasonal_snow_density", "seasonal_snow_amount", "seasonal_snow_size", "seasonal_snow_speed", "seasonal_snow_sway"]),
     (Sub::AppearanceTheme, &["accent_color", "app_icon", "backdrop", "background_image", "background_opacity", "font", "hg_freeze_behind", "hg_frost", "hg_refraction", "hg_saturation", "hg_surface", "hg_tint", "icon_theme", "icon_theme_pack", "menu_material", "solid_cleartype", "text_percent", "theme", "theme_folder", "tint"]),
-    (Sub::AppearanceWindow, &["animations", "compact_menus", "compact_window", "explorer_metrics", "scrollbar_always", "show_scrollbar", "show_statusbar", "statusbar_media_duration", "windows_file_explorer_theme"]),
+    (Sub::AppearanceWindow, &["animations", "compact_menus", "compact_window", "explorer_metrics", "scrollbar_always", "show_scrollbar", "pen_scroll", "show_statusbar", "statusbar_media_duration", "windows_file_explorer_theme"]),
     (Sub::AppearanceBars, &["bookmarks_bar", "bookmarks_bar_tab_height", "bookmarks_live_drag", "command_bar_height", "commandbar_on_home", "commandbar_on_home_explorer_look", "commandbar_over_list", "show_toolbar", "toolbar_accent_icons", "toolbar_commands", "toolbar_extra", "toolbar_hidden", "toolbar_icon_size", "toolbar_look", "toolbar_order", "toolbar_right_order", "toolbar_windows_icons"]),
     (Sub::AppearanceSidebar, &["hidden_drives", "hidden_places", "pinned", "recycle_pin_position", "show_libraries", "sidebar_compact", "sidebar_drive_bars", "sidebar_drive_free", "sidebar_drive_space", "sidebar_extra_compact", "sidebar_hidden", "sidebar_medium", "sidebar_network_drives_apart", "sidebar_open", "sidebar_rail", "sidebar_recycle_place", "sidebar_text_percent", "sidebar_tree", "sidebar_tree_follow", "sidebar_user_folders", "sidebar_width", "sidebar_windows_icons"]),
     (Sub::AppearanceHome, &["home_hidden", "home_split_drives", "recent_arrivals"]),
     (Sub::Tabs, &["ctrl_9_last_tab", "ctrl_number_tabs", "focus_new_tab", "last_tab_close", "launch_in_new_window", "reuse_window_on_launch", "new_tab_address", "new_tab_folder", "new_tab_opens", "pages_in_new_tab", "reuse_existing_tab", "sessions_in_this_window", "tab_close_buttons", "tab_shows_path", "tab_terminal_button", "tabs_fit_names", "tabs_reach_top"]),
     (Sub::TwinPane, &["dual_pane_close", "dual_pane_new_tabs", "dual_pane_paths", "pane_nav_buttons", "dual_pane_split", "dual_pane_tab_card", "dual_pane_tab_titles", "dual_pane_vertical", "reveal_single_pane"]),
-    (Sub::FilesView, &["alternating_rows", "columns", "compact_items", "files_first", "heatmap", "hide_shortcut_arrows", "hide_shortcut_extensions", "list_columns_first", "list_item_width", "list_thumbnails", "parent_row", "show_checkboxes", "show_dot_files", "show_extensions", "show_hidden", "show_overlays", "show_system_files", "show_thumbnails", "thumb_app_badge", "tile_name_lines", "tile_size_line", "video_badge", "video_badge_corner", "windows_placeholder_icons", "windows_preview_icons"]),
+    (Sub::FilesView, &["alternating_rows", "columns", "compact_items", "files_first", "group_sequences", "heatmap", "hide_shortcut_arrows", "hide_shortcut_extensions", "list_columns_first", "list_item_width", "list_thumbnails", "parent_row", "show_checkboxes", "show_dot_files", "show_extensions", "show_hidden", "show_overlays", "show_system_files", "show_thumbnails", "thumb_app_badge", "tile_name_lines", "tile_size_line", "video_badge", "video_badge_corner", "windows_placeholder_icons", "windows_preview_icons"]),
     (Sub::FilesLayout, &["columns", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "default_grid_size", "default_group", "default_row_size", "default_sort", "default_sort_desc", "default_sort_then", "default_view", "files_first", "folders_first", "list_columns_first", "list_item_width", "sync_layout"]),
     (Sub::FilesBehaviour, &["address_commands", "address_real_names", "backspace_to_parent", "double_click_up", "filter_arrow_navigation", "item_hover_details", "open_folders_in_new_tab", "row_selection_box", "select_on_hover", "select_previous_on_up", "show_hidden", "single_click", "tc_keys", "tc_confirm_ops", "tc_arrows_unmark", "this_pc_opens_home", "type_to_filter", "type_to_search"]),
     (Sub::FilesDelete, &["confirm_delete", "delete_to_bin", "fast_recycle", "fix_name_characters", "rename_new_item", "rename_several_in_place", "warn_extension_change"]),
-    (Sub::FilesCopy, &["copy_disk_kinds", "copy_queue_one", "copy_speed_limit", "copy_verify", "fast_file_ops", "plain_drag", "spring_folders", "wsl_drop_zone"]),
+    (Sub::FilesCopy, &["copy_disk_kinds", "copy_queue_one", "copy_threads", "copy_speed_limit", "copy_verify", "fast_file_ops", "plain_drag", "spring_folders", "wsl_drop_zone"]),
     (Sub::FilesArchives, &["archive_remember_passwords", "archives_open_in", "browse_archives", "convert_defaults", "extract_taken", "open_after_extract", "quick_compress", "quick_extract"]),
     (Sub::FilesSizes, &["calculate_folder_sizes", "duplicates_min_mb", "folder_size_on_disk", "folder_sizes_everything", "folder_sizes_on_network"]),
     (Sub::FilesPreview, &["preview_details", "preview_folder_size_on_request", "preview_height", "preview_open", "preview_picture_height", "preview_position", "preview_width"]),
@@ -332,7 +332,43 @@ mod tests {
         assert!(renamed.is_empty(), "keys of the default's table that FIELD_NAMES does not name (a serde rename?): {renamed:?}");
     }
 
-    /// A reset puts a page's fields back and leaves the rest: a field of another page, and the language, stay.
+    #[test]
+    fn pen_scrolling_resets_independently_of_sequence_and_copy_options() {
+        let mut s = Settings::default();
+        s.pen_scroll = true;
+        s.group_sequences = true;
+        s.copy_threads = 8;
+        s.copy_queue_one = true;
+        reset_fields(&mut s, Sub::AppearanceWindow);
+        assert!(!s.pen_scroll);
+        assert!(s.group_sequences && s.copy_queue_one);
+        assert_eq!(s.copy_threads, 8);
+        reset_fields(&mut s, Sub::FilesCopy);
+        assert!(!s.copy_queue_one);
+        assert_eq!(s.copy_threads, 0);
+    }
+
+    #[test]
+    fn resetting_copy_settings_restores_automatic_parallelism() {
+        let mut s = Settings::default();
+        assert_eq!(s.copy_threads, 0);
+        s.copy_threads = 64;
+        reset_fields(&mut s, Sub::FilesView);
+        assert_eq!(s.copy_threads, 64);
+        reset_fields(&mut s, Sub::FilesCopy);
+        assert_eq!(s.copy_threads, 0);
+    }
+
+    #[test]
+    fn only_the_files_display_page_resets_sequence_grouping() {
+        let mut s = Settings::default();
+        s.group_sequences = true;
+        reset_fields(&mut s, Sub::FilesLayout);
+        assert!(s.group_sequences);
+        reset_fields(&mut s, Sub::FilesView);
+        assert!(!s.group_sequences);
+    }
+
     #[test]
     fn a_pages_reset_puts_its_fields_back_and_keeps_the_rest() {
         let mut s = Settings::default();

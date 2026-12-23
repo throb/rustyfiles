@@ -1536,6 +1536,8 @@ pub struct Settings {
     // ---- Appearance
     /// A scrollbar over the Details and Grid lists.
     pub show_scrollbar: bool,
+    pub pen_scroll: bool,
+    pub group_sequences: bool,
     /// That scrollbar is shown all the time, not only while scrolling (issue 628: without a mouse wheel there was nothing to
     /// grab). Windows' own "Always show scrollbars" does the same for every program.
     pub scrollbar_always: bool,
@@ -1843,6 +1845,8 @@ pub struct Settings {
     pub wsl_drop_zone: bool,
     /// Copy speed limit in MB/s (0 = none).
     pub copy_speed_limit: u32,
+    /// Zero chooses a worker count from the drives and the planned files.
+    pub copy_threads: u8,
     /// Run copy and move jobs one at a time in FIFO order (issue 4717).
     pub copy_queue_one: bool,
     /// Where a running operation's progress is shown (see [`TransferProgress`]).
@@ -2572,6 +2576,8 @@ impl Default for Settings {
             convert_defaults: Default::default(),
             smooth_scroll: true,
             show_scrollbar: true,
+            pen_scroll: false,
+            group_sequences: false,
             scrollbar_always: false,
             icon_theme: IconThemePref::Windows,
             icon_theme_pack: String::new(),
@@ -2705,6 +2711,7 @@ impl Default for Settings {
             paste_image_format: PasteImageFormat::Png,
             wsl_drop_zone: false,
             copy_speed_limit: 0,
+            copy_threads: 0,
             copy_queue_one: false,
             status_clear_hours: 0,
             transfer_progress: TransferProgress::StatusBar,

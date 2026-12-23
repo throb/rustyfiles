@@ -56,6 +56,8 @@ pub fn applies_update_at_start(first_arg: Option<&str>, packaged: bool, pending:
 
 /// First thing in `main`: Velopack's install / update / uninstall hooks run here and exit.
 pub fn startup() {
+    // The weekly build is replaced as a complete tested set, outside Velopack.
+    if option_env!("RF_WEEKLY").is_some() { return; }
     let first = std::env::args().nth(1);
     // one value only: the settings are loaded properly later, with their side effects (a full parse here also delayed every forwarded launch)
     let dismissed = crate::settings::Settings::dismissed_update_only();
@@ -332,6 +334,7 @@ pub fn is_beta(version: &str) -> bool {
 }
 
 fn manager() -> Option<UpdateManager> {
+    if option_env!("RF_WEEKLY").is_some() { return None; }
     // a beta or nightly copy follows at least its own channel (`UpdateChannel::effective`); pre-releases are asked for
     // whenever the channel is not Stable, and the feed is then narrowed to the channel's own releases
     let channel = update_channel().effective(env!("CARGO_PKG_VERSION"));
@@ -598,6 +601,7 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
 /// Starts the background checks: soon after start, then every 2 hours (when auto-download is
 /// on; the Check button works either way). Calls `changed` on the UI thread after each.
 pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App) + 'static) {
+    if option_env!("RF_WEEKLY").is_some() { return; }
     // test copies don't look for updates, unless they fake one (RUSTYFILES_FAKE_UPDATE)
     let fake = std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some();
     // the Store edition: the Store updates it, the checks below ask the Store (asked first, so that a test copy of the package says

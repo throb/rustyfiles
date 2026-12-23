@@ -10,6 +10,8 @@ name = "rustyfiles"
 path = "src/main.rs"
 
 [dependencies]
+flate2.workspace = true
+zstd.workspace = true
 # the speed test asks rustyfiles.com for a short result link (already in the tree through velopack)
 # socks-proxy: a SOCKS5 proxy in ALL_PROXY is used, not refused (issue 1243: the update check failed with "Connection refused"). The
 # feature has no dependencies of its own, and it reaches Velopack's downloads too (one ureq in the tree).
@@ -70,9 +72,7 @@ rf-linux.workspace = true
 # each test thread keeps its own language (tests switch languages in parallel)
 rf-i18n = { workspace = true, features = ["test-threads"] }
 png = "0.18"
-flate2.workspace = true
 memchr = "2"
-zstd.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

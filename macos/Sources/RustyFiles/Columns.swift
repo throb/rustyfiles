@@ -1,7 +1,7 @@
 import AppKit
 
 /// Columns (Finder-style Miller columns, folder_view.rs `render_columns`): the open folder is
-/// the list's own column, 250 wide; up to two of its parents stand at its left, each marking
+/// the list's own column; its parents stand at its left, each marking
 /// the folder on the way, and at its right the folder selected in it shows what is inside.
 /// The side columns are read only: a folder clicked there is opened, a file is selected in
 /// its folder, a double click opens it.
@@ -30,6 +30,17 @@ final class MillerColumn: NSScrollView {
     private(set) var dir: URL?
     private var folder: Folder?
     private var loadID = 0
+    private var grouped = false
+    private var hiddenFiles = false
+    private var labels: [String:String] = [:]
+    private(set) var fittedWidth = ColumnMetrics.width
+    func caption(_ name: String) -> String { labels[name] ?? name }
+
+    override func scrollWheel(with event: NSEvent) {
+        if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY), let parent = superview?.enclosingScrollView {
+            parent.scrollWheel(with: event)
+        } else { super.scrollWheel(with: event) }
+    }
     private let rows = MillerRows()
 
     override init(frame: NSRect) {
@@ -37,7 +48,7 @@ final class MillerColumn: NSScrollView {
         drawsBackground = false
         hasVerticalScroller = true
         autohidesScrollers = true
-        scrollerStyle = .overlay
+        applyBrowserBars()
         documentView = rows
         rows.column = self
     }
@@ -50,7 +61,12 @@ final class MillerColumn: NSScrollView {
 
     /// Lists `dir` (off the main thread); nil empties the column.
     func show(_ dir: URL?, showHidden: Bool) {
-        guard dir != self.dir else { return }
+        let group = AppSettings.groupSequences
+        guard dir != self.dir || group != grouped || showHidden != hiddenFiles else { return }
+        grouped = group
+        hiddenFiles = showHidden
+        labels = [:]
+        fittedWidth = ColumnMetrics.width
         self.dir = dir
         folder = nil
         loadID += 1
@@ -59,9 +75,13 @@ final class MillerColumn: NSScrollView {
         guard let dir else { return }
         Task.detached(priority: .userInitiated) {
             let f = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: true, showHidden: showHidden)
+            let names = group ? f?.groupSequences() ?? [:] : [:]
             await MainActor.run { [weak self] in
                 guard let self, self.loadID == id else { return }
                 self.folder = f
+                self.labels = names
+                self.fittedWidth = max(ColumnMetrics.width, 54 + ceil(names.values.map { Draw.textWidth($0, font: Metrics.textSm) }.max() ?? 0))
+                self.superview?.enclosingScrollView?.superview?.needsLayout = true
                 self.resize()
                 self.scrollToMarked()
             }
@@ -120,10 +140,20 @@ final class MillerColumn: NSScrollView {
 @MainActor
 final class MillerDivider: NSView {
     override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    var width: CGFloat = 0
+    var resize: ((CGFloat?) -> Void)?
+    private var start: CGFloat?
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount > 1 { start = nil; resize?(nil) }
+        else { start = width-event.locationInWindow.x }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        if let start { resize?(start+event.locationInWindow.x) }
+    }
     override func draw(_ dirtyRect: NSRect) {
         Palette.of(self).divider.setFill()
-        bounds.fill()
+        NSRect(x: bounds.maxX-1, y: 0, width: 1, height: bounds.height).fill()
     }
 }
 
@@ -167,7 +197,7 @@ final class MillerRows: HoverView {
             }
             let chevron = item.isDir && !column.isPackage(item)
             let font = on ? Metrics.textSmMedium : Metrics.textSm
-            Draw.text(item.name, in: NSRect(x: r.minX + 32, y: r.minY, width: r.width - 32 - (chevron ? 24 : 8), height: r.height), font: font, color: on ? p.text : p.textSecondary)
+            Draw.text(column.caption(item.name), in: NSRect(x: r.minX + 32, y: r.minY, width: r.width - 32 - (chevron ? 24 : 8), height: r.height), font: font, color: on ? p.text : p.textSecondary)
             if chevron { Draw.icon("chevron-right", in: NSRect(x: r.maxX - 20, y: r.minY, width: 12, height: r.height), size: 12, color: p.textTertiary) }
         }
     }

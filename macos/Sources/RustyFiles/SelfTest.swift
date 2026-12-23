@@ -12,12 +12,106 @@ enum SelfTest {
     }
 
     private static func finish(_ root: URL) {
+        mediaTest(root)
+    }
+
+    private static func report(_ root: URL) {
         try? FileManager.default.removeItem(at: root)
         print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
         exit(failures == 0 ? 0 : 1)
     }
 
+    private static func mediaTest(_ root: URL) {
+        let dir = root.appendingPathComponent("media/one/two/three")
+        let name = "long_shot_name_v001.01001.png"
+        let first = dir.appendingPathComponent(name)
+        let object = dir.appendingPathComponent("triangle.obj")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let png = bitmap.representation(using: .png, properties: [:])!
+            try png.write(to: first)
+            try png.write(to: dir.appendingPathComponent("long_shot_name_v001.01003.png"))
+            try "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".write(to: object, atomically: true, encoding: .utf8)
+            let folder = try Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: true, showHidden: false)
+            let grouped = folder.groupSequences()
+            check(grouped[name] == "⚠ long_shot_name_v001.[01001, 01003].png" && folder.count() == 2, "sequence labels and gaps")
+            check(scanFrames(path: first.path)?.missing == "01002", "sequence transport skips gaps")
+        } catch { check(false, "media fixtures \(error)"); report(root); return }
+        let saved = AppSettings.groupSequences
+        let startAtFolder = AppSettings.columnViewStartAtFolder
+        AppSettings.columnViewStartAtFolder = false
+        AppSettings.groupSequences = true
+        let wc = AppDelegate.shared.openWindow(at: dir)
+        let a = MediaPreview(url: first), b = MediaPreview(url: object)
+        var gotFrame = false, gotMesh = false
+        var seen: [UInt64] = []
+        a.onImage = { [weak a] in
+            guard let a, let number = a.displayedNumber else { return }
+            seen.append(number)
+            switch seen.count {
+            case 1: a.testPlay()
+            case 2: a.testScrubToStart()
+            default: gotFrame = true
+            }
+        }
+        b.onImage = { gotMesh = true }
+        let deadline = Date().addingTimeInterval(15)
+        @MainActor func poll() {
+            if wc.list.folder?.count() == 2 && gotFrame && gotMesh || Date() > deadline {
+                check(seen == [1001, 1003, 1001], "play across the missing frame and scrub back")
+                check(gotFrame && gotMesh, "decode a frame and rasterize a mesh in AppKit")
+                for mode: ViewMode in [.details, .list, .cards, .tiles, .columns] {
+                    wc.list.setViewMode(mode)
+                    wc.window?.contentView?.layoutSubtreeIfNeeded()
+                    if let out = ProcessInfo.processInfo.environment["RF_VIEW_PROOFS"] {
+                        let view = wc.list.card
+                        if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                            view.cacheDisplay(in: view.bounds, to: rep)
+                            try? rep.representation(using: .png, properties: [:])?.write(to:
+                                URL(fileURLWithPath: out).appendingPathComponent("\(mode.rawValue).png"))
+                        }
+                    }
+                    check(wc.list.folder?.count() == 2, "grouped rows in \(mode)")
+                }
+                check(wc.list.millerLeft.count > 2, "columns reach past the last two ancestors")
+                AppSettings.columnViewStartAtFolder = true
+                wc.list.updateMillerColumns()
+                check(wc.list.millerLeft.isEmpty, "start at folder hides parent columns")
+                AppSettings.columnViewStartAtFolder = startAtFolder
+                wc.close()
+                AppSettings.groupSequences = saved
+                report(root)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now()+0.1) { poll() }
+            }
+        }
+        withExtendedLifetime((a,b)) {
+            wc.window?.contentView?.addSubview(a)
+            wc.window?.contentView?.addSubview(b)
+            poll()
+        }
+    }
+
+    private static func penTest() {
+        let enabled = AppSettings.showScrollBars, always = AppSettings.alwaysShowBars
+        defer { AppSettings.showScrollBars = enabled; AppSettings.alwaysShowBars = always }
+        AppSettings.showScrollBars = true
+        AppSettings.alwaysShowBars = true
+        let pane = NSScrollView(frame: NSRect(x: 0,y: 0,width: 320,height: 200))
+        pane.documentView = FlippedView(frame: NSRect(x: 0,y: 0,width: 900,height: 900))
+        pane.applyBrowserBars(horizontal: true)
+        pane.layoutSubtreeIfNeeded()
+        check(pane.scrollerStyle == .legacy && pane.hasVerticalScroller && pane.hasHorizontalScroller
+            && pane.autohidesScrollers, "persistent scroll bars use overflow-aware tracks on both axes")
+        check(PenScroll.step(5, elapsed: 0.016) == 0 && PenScroll.step(-60, elapsed: 0.016) < 0
+            && PenScroll.step(60, elapsed: 0.016) > 0, "pen scroll directions and tap tolerance")
+        fflush(stdout)
+    }
+
     static func run() {
+        penTest()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rf-selftest-\(UUID().uuidString)")
         let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
@@ -661,6 +755,12 @@ enum SelfTest {
         waitUntil({ wc.leftList.folder?.rowOf(name: "first.txt") != nil && wc.rightList.url == rightDir.standardizedFileURL && wc.rightList.folder != nil }) { ok in
             check(ok && wc.rightList.folder?.rowOf(name: "first.txt") == nil,
                   "dual pane starts with files listed in the left pane only")
+            // A folder can be enumerated before AppKit has drawn either pane.
+            // Lay out the initial rows before starting the timed move, including
+            // the first request to the system icon service on a fresh Mac.
+            wc.window?.contentView?.layoutSubtreeIfNeeded()
+            wc.leftList.table.layoutSubtreeIfNeeded()
+            wc.rightList.table.layoutSubtreeIfNeeded()
             // 15a. drag from active left pane to inactive right pane
             wc.leftList.onFocus?()
             wc.rightList.transfer([first], into: rightDir, kind: .move, selectHere: true)

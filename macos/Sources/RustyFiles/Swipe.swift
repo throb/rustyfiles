@@ -28,7 +28,12 @@ final class SwipeScrollView: NSScrollView {
     /// (issue 430, in 1.0.4 and again in 1.0.6). The scroll events go on to the list as
     /// usual; when the fingers lift (.ended, or .cancelled as macOS 26 often reports it) a
     /// gesture that went far enough, mostly sideways, goes back or forward.
+    weak var horizontalParent: NSScrollView?
     override func scrollWheel(with event: NSEvent) {
+        if let horizontalParent, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
+            horizontalParent.scrollWheel(with: event)
+            return
+        }
         super.scrollWheel(with: event)
         // momentum after the fingers lift is not part of the gesture
         guard event.momentumPhase == [] else { return }

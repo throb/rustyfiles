@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use futures::{SinkExt, StreamExt};
+use crate::pen_scroll::PenScroll;
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
@@ -1383,6 +1384,7 @@ impl Render for RecycleView {
                             v_flex().size_full().min_w(px(width + padding)).child(columns).child(body),
                         ),
                     )
+                    .pen_scroll(&self.scroll.0.borrow().base_handle, Some(&self.column_scroll))
                     .child(Scrollbar::horizontal(&self.column_scroll).id("recycle-column-scrollbar").mode(crate::folder_view::scrollbar_mode()))
                     // the rows' own scrollbar, as the file list has it (issue 1442: the Recycle Bin had none, only the wheel scrolled it);
                     // over the visible part, whatever the columns' sideways scroll

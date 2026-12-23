@@ -1309,6 +1309,8 @@ fn transfer_now(
     };
     let title = format!("{verb}: {} → {}", named(&sources), short(&dest));
     let s = cx.global::<crate::settings::Settings>();
+    #[cfg(windows)]
+    let copy_threads = s.copy_threads;
     let (fast, verify, limit, queue_one) = (s.fast_file_ops, s.copy_verify.engine(), u64::from(s.copy_speed_limit) << 20, s.copy_queue_one);
     rf_win::fastcopy::DROP_WSL_ZONE.store(s.wsl_drop_zone, std::sync::atomic::Ordering::Relaxed);
     rf_win::fastcopy::set_disk_overrides(s.copy_disk_kinds.iter().map(|(drive, kind)| (drive.clone(), *kind)).collect());
@@ -1351,6 +1353,8 @@ fn transfer_now(
         }
         let _arriving = Arriving::bringing(&dest, &sources);
         noted.note(kind, &sources, &dest);
+        #[cfg(windows)]
+        t.copy_threads.store(copy_threads, Ordering::Relaxed);
         t.set_verify(verify);
         t.limit.store(limit, Ordering::Relaxed);
         // our engine (conflicts asked in one list); Windows' engine when it is turned off
@@ -1580,12 +1584,16 @@ pub fn resume_job(cx: &mut App, job: rf_win::fastcopy::Interrupted) {
         Transfer::Move => t!("Taşınıyor"),
     };
     let title = format!("{verb}: {} → {}", named(&job.sources), short(&job.dest));
+    #[cfg(windows)]
+    let copy_threads = cx.global::<crate::settings::Settings>().copy_threads;
     let limit = u64::from(cx.global::<crate::settings::Settings>().copy_speed_limit) << 20;
     let (reread, noted) = reread_after();
     let on_done: OnDone = Box::new(move |_, cx: &mut App| reread(cx));
     start_with(cx, title, move |t| {
         noted.note(job.kind, &job.sources, &job.dest);
         t.limit.store(limit, Ordering::Relaxed);
+        #[cfg(windows)]
+        t.copy_threads.store(copy_threads, Ordering::Relaxed);
         rf_win::fastcopy::resume(&job.journal, t)
     }, Some(on_done));
 }

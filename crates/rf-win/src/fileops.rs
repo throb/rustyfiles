@@ -691,6 +691,8 @@ pub struct Tracker {
     pub paused: Arc<AtomicBool>,
     /// Copy speed limit in bytes per second; 0 = none (our engine only).
     pub limit: std::sync::atomic::AtomicU64,
+    /// Files copied concurrently for this transfer. Zero selects the disk-based policy.
+    pub copy_threads: std::sync::atomic::AtomicU8,
     /// Check copies after writing them (our engine only); see [`Tracker::set_verify`].
     pub verify: std::sync::atomic::AtomicU8,
     /// Asked (on the worker thread, blocking) what to do with names that already exist at the
@@ -769,6 +771,7 @@ impl Tracker {
             results: Default::default(),
             paused: Default::default(),
             limit: Default::default(),
+            copy_threads: Default::default(),
             verify: Default::default(),
             ask: None,
             failures: Default::default(),

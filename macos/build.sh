@@ -19,10 +19,20 @@ cargo build "${RF_MAC[@]}" --lib --release
 # both and joined into one library; Package.swift links that one (RF_RUST_LIB).
 SWIFT_ARCH=()
 if [ "${RF_UNIVERSAL:-0}" = 1 ]; then
-    cargo build "${RF_MAC[@]}" --lib --release --target aarch64-apple-darwin
-    cargo build "${RF_MAC[@]}" --lib --release --target x86_64-apple-darwin
+    # The host build above produces the static library alongside the dylib
+    # needed for UniFFI. Only compile the other slice from scratch.
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    slices=()
+    for arch in aarch64-apple-darwin x86_64-apple-darwin; do
+        if [ "$arch" = "$host" ] && [ -f target/mac/release/librf_mac.a ]; then
+            slices+=(target/mac/release/librf_mac.a)
+        else
+            cargo build "${RF_MAC[@]}" --lib --release --target "$arch"
+            slices+=("target/mac/$arch/release/librf_mac.a")
+        fi
+    done
     mkdir -p target/mac/universal
-    lipo -create target/mac/aarch64-apple-darwin/release/librf_mac.a target/mac/x86_64-apple-darwin/release/librf_mac.a \
+    lipo -create "${slices[@]}" \
         -output target/mac/universal/librf_mac.a
     export RF_RUST_LIB="$PWD/target/mac/universal/librf_mac.a"
     SWIFT_ARCH=(--arch arm64 --arch x86_64)
@@ -65,7 +75,7 @@ lucide() { ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$KIT_ASSETS"/asse
 LUCIDE="$(lucide)"
 if [ -z "$LUCIDE" ]; then
     echo "fetching gpui-kit-assets (the icons) with cargo..."
-    cargo fetch --locked --manifest-path Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+    cargo fetch --locked --manifest-path Cargo.toml --target x86_64-pc-windows-msvc
     LUCIDE="$(lucide)"
     [ -n "$LUCIDE" ] || { echo "$KIT_ASSETS is not in cargo's registry; run: cargo fetch" >&2; exit 1; }
 fi

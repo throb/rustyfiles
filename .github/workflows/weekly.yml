@@ -1,0 +1,233 @@
+name: Weekly desktop
+on:
+  schedule:
+    - cron: '17 8 * * 0'
+  workflow_dispatch:
+    inputs:
+      intel:
+        type: boolean
+        default: true
+        description: Run the universal Mac build on Intel
+      test_only:
+        type: boolean
+        default: false
+        description: Skip publishing
+permissions:
+  contents: read
+concurrency:
+  group: weekly-desktop-${{ inputs.test_only || false }}
+  cancel-in-progress: false
+env:
+  RF_WEEKLY: '1'
+  CARGO_TERM_COLOR: never
+jobs:
+  prepare:
+    if: github.repository == 'throb/rustyfiles' && github.ref == 'refs/heads/throb/weekly'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.merge.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: throb/testing
+          fetch-depth: 0
+      - id: merge
+        run: |
+          set -euo pipefail
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git fetch --no-tags https://github.com/gelenmedya/rustyfiles.git refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          git merge-base --is-ancestor origin/main "$upstream"
+          git merge --no-edit "$upstream"
+          git grep -q grouped_sequences_keep_their_full_name_and_frame_range -- crates/rf-app/src/folder_view.rs
+          git grep -q all_parent_columns_stay_in_path_order -- crates/rf-app/src/folder_view.rs
+          git grep -q model_fbx_and_usd_geometry -- crates/rf-app/src/look/viewers/model/tests.rs
+          git grep -q RF_WEEKLY -- crates/rf-app/src/installer.rs
+          git grep -q RF_WEEKLY -- crates/rf-mac/src/updates.rs
+          git grep -q MediaPreview -- macos/Sources/RustyFiles/PreviewPane.swift
+          git grep -q layoutPath -- macos/Sources/RustyFiles/FileListController.swift
+          git grep -q mediaTest -- macos/Sources/RustyFiles/SelfTest.swift
+          git push --atomic origin "$upstream:refs/heads/main" HEAD:refs/heads/throb/testing
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  windows:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [tests, x64, arm64]
+    runs-on: windows-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: weekly-${{ matrix.task }}
+      - if: matrix.task == 'tests'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: weekly-controller
+          persist-credentials: false
+          sparse-checkout: weekly
+      - if: matrix.task == 'tests'
+        shell: powershell
+        run: .\weekly-controller\weekly\Test-Windows.ps1
+      - if: matrix.task == 'tests'
+        run: cargo test --workspace --locked
+        env:
+          RUSTYFILES_CONFIG_DIR: ${{ runner.temp }}\rf-tests
+          RUSTYFILES_MULTI_INSTANCE: '1'
+      - if: matrix.task != 'tests'
+        run: |
+          $target = if ('${{ matrix.task }}' -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+          cargo build --release --locked --target $target -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mkdir package
+          foreach ($name in 'rustyfiles.exe','directlook.exe','rustyfiles_dialog.dll','rustyfiles-shellguard.exe','rustyfiles-elevated.exe','rustyfiles-launcher.exe') {
+            Copy-Item "target\$target\release\$name" package -ErrorAction Stop
+          }
+          Copy-Item LICENSE package
+          Compress-Archive package\* windows-${{ matrix.task }}.zip
+      - if: matrix.task != 'tests'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.task }}
+          path: windows-*.zip
+          if-no-files-found: error
+  mac:
+    needs: prepare
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.intel) && 'macos-26-intel' || 'macos-26' }}
+    # Cold Intel runners can spend over 90 minutes compiling the two slices.
+    timeout-minutes: 180
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '26.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/rf-mac -> ../../target/mac
+          cache-on-failure: true
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: weekly-controller
+          persist-credentials: false
+          sparse-checkout: weekly
+      - run: bash -n weekly-controller/weekly/Install-Mac.command
+      - run: cargo test --locked --manifest-path crates/rf-mac/Cargo.toml --target-dir target/mac --release --lib
+      - run: RF_UNIVERSAL=1 bash macos/build.sh release
+      - name: Package the universal Mac app for testing
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- crates/rf-mac/Cargo.lock Cargo.lock
+          ditto -c -k --keepParent macos/build/rustyfiles.app macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: macos-universal.zip
+          if-no-files-found: error
+  # Exercise the exact archive that will ship. A stalled system service can
+  # then be retried on a fresh runner without recompiling both architectures.
+  mac-test:
+    needs: mac
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.intel) && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-universal
+      - name: Verify bundle and exercise native app
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          ditto -x -k macos-universal.zip "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/rustyfiles.app"
+          exe="$app/Contents/MacOS/RustyFiles"
+          codesign --verify --strict "$app"
+          lipo "$exe" -verify_arch arm64 x86_64
+          mkdir -p "$RUNNER_TEMP/proofs"
+          export RF_VIEW_PROOFS="$RUNNER_TEMP/proofs" RF_CI=1 RF_NOFERRY=1 NSUnbufferedIO=YES
+          RF_SELFTEST=1 "$exe" > selftest.log 2>&1 &
+          pid=$!
+          # Capture a slow runner's stack before the step timeout hides it.
+          for i in {1..30}; do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 5
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            tail -20 selftest.log
+            sample "$pid" 2 -file sample.log && head -120 sample.log || true
+            # A fresh host can block in IconServices while drawing the first row.
+            launchctl list | grep -i iconservices || true
+            for service in iconservicesagent iconservicesd; do
+              if pgrep -x "$service" >/dev/null; then
+                sample "$service" 2 -file "$service.log" && head -90 "$service.log" || true
+              fi
+            done
+          fi
+          status=0
+          wait "$pid" || status=$?
+          cat selftest.log
+          test "$status" -eq 0
+          grep -q '^ALL PASSED' selftest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-view-proofs
+          overwrite: true
+          path: ${{ runner.temp }}/proofs/*.png
+          if-no-files-found: warn
+  linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked -p rf-linux --target x86_64-unknown-linux-gnu
+  publish:
+    needs: [prepare, windows, mac, mac-test, linux]
+    if: inputs.test_only != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+          pattern: "!mac-view-proofs"
+      - working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$(git rev-parse origin/throb/testing)"
+          tag=weekly-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT
+          sha256sum windows-x64.zip windows-arm64.zip macos-universal.zip > SHA256SUMS
+          gh release create "$tag" --draft --target "$sha" --title "Weekly $(date -u +%F) · ${sha:0:8}" --notes "Tested commit $sha. macOS 26+ universal, ad-hoc signed. Windows x64 and ARM64." *.zip SHA256SUMS
+          test "$sha" = "$(git ls-remote origin refs/heads/throb/testing | cut -f1)"
+          git push origin HEAD:refs/heads/throb/stable
+          gh release edit "$tag" --draft=false --latest

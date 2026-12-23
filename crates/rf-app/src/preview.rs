@@ -4,6 +4,7 @@
 use crate::t;
 use std::path::{Path, PathBuf};
 
+use crate::pen_scroll::PenScroll;
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
@@ -49,6 +50,7 @@ pub fn size_cache() -> &'static rf_win::foldersize::FolderSizeCache {
 
 pub struct Preview {
     target: Option<(PathBuf, Entry)>,
+    sequence: Option<(String, Entity<crate::look::viewers::image::ImageView>)>,
     text: Option<(PathBuf, SharedString)>,
     /// The code colours of the text above, made off the UI thread by the same highlighter the Space preview uses
     /// (issue 3679). None while they are on their way and for a file that is not code.
@@ -65,6 +67,8 @@ pub struct Preview {
     /// The pane's scrolling, for its scrollbar (issue 401: a long list of details went under the pane's edge with nothing to show
     /// that there was more).
     scroll: ScrollHandle,
+    text_scroll: ScrollHandle,
+    actions_scroll: ScrollHandle,
     /// What the hosted preview handler currently shows: (file, screen rect).
     host: Option<(PathBuf, [i32; 4])>,
     /// Pane hidden or covered by a dialog/flyout: the host window must not show.
@@ -314,6 +318,7 @@ impl Preview {
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         Self {
             target: None,
+            sequence: None,
             text: None,
             spans: None,
             folder_size: None,
@@ -324,6 +329,8 @@ impl Preview {
             _task: None,
             handlers: Default::default(),
             scroll: ScrollHandle::new(),
+            text_scroll: ScrollHandle::new(),
+            actions_scroll: ScrollHandle::new(),
             host: None,
             occluded: false,
             window_hidden: false,
@@ -538,6 +545,7 @@ impl Preview {
     /// The workspace reports each frame whether the pane is shown and uncovered.
     pub fn set_occluded(&mut self, occluded: bool) {
         if occluded && !self.occluded {
+            self.sequence = None;
             self.hide_host();
             self._autoplay_task = None;
             // a video window would float over the menu / dialog: stop (audio may keep playing)
@@ -1080,6 +1088,19 @@ impl Preview {
     }
 
     /// Called by the workspace whenever the focused item may have changed.
+    pub(crate) fn set_pane_target(&mut self, target: Option<(PathBuf, Entry)>, label: Option<String>, cx: &mut Context<Self>) {
+        self.set_target(target, cx);
+        if self.occluded || self.sequence.as_ref().map(|(name, _)| name) == label.as_ref() { return; }
+        self.sequence = None;
+        if let (Some(label), Some((path, e))) = (label, &self.target) {
+            if !self.in_archive && !e.is_cloud_placeholder() && !rf_win::sftp::is_sftp(path) {
+                let view = cx.new(|cx| crate::look::viewers::image::ImageView::pane(path.clone(), cx));
+                self.sequence = Some((label, view));
+            } else { return; }
+        }
+        cx.notify();
+    }
+
     pub fn set_target(&mut self, target: Option<(PathBuf, Entry)>, cx: &mut Context<Self>) {
         match target_decision(&self.target, &target) {
             TargetDecision::Same => return,
@@ -1097,6 +1118,7 @@ impl Preview {
             }
             TargetDecision::New => {}
         }
+        self.sequence = None;
         // A video poster must not stand in for a document while its handler is being looked up.
         if !hold_between_same_kind(&self.target, &target) {
             self.last_thumb = None;
@@ -1570,7 +1592,7 @@ impl Preview {
     /// The pane as it is for one item (what `render` shows under the bar of a pair).
     fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
-        let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().track_scroll(&self.scroll);
+        let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().track_scroll(&self.scroll).pen_scroll(&self.scroll, None);
         let Some((path, e)) = self.target.clone() else {
             self.hide_host();
             return col
@@ -1589,7 +1611,7 @@ impl Preview {
         let cat = self.effective_category(&path, &e);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let real = self.real_of(&path);
-        let handler = !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
+        let handler = self.sequence.is_none() && !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
         let playable = !handler && self.playable(&path, &e);
         let video = matches!(cat, Category::Video);
         self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
@@ -1603,7 +1625,12 @@ impl Preview {
         // The picture's height at the right: dragged from the line under it (issue 1133); a document page starts taller than a picture.
         let picture_default = if handler { rf_core::previewpane::PICTURE_HANDLER_DEFAULT_H } else { rf_core::previewpane::PICTURE_DEFAULT_H };
         let picture_h = rf_core::previewpane::stored_picture_height(cx.global::<crate::settings::Settings>().preview_picture_height, picture_default);
-        let visual_box: AnyElement = if video_on {
+        let visual_box: AnyElement = if let Some((_, view)) = &self.sequence {
+            let view = view.clone();
+            self.hide_host();
+            div().w_full().flex_shrink_0().map(|d| if fill { d.flex_1().min_h(px(picture_h)) } else { d.h(px(picture_h)) })
+                .rounded(theme::RADIUS).overflow_hidden().child(view).into_any_element()
+        } else if video_on {
             // our player draws the video here (its own window, kept over this box)
             let me = cx.entity().downgrade();
             let hp = path.clone();
@@ -1713,7 +1740,7 @@ impl Preview {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(crate::rtl::display_text(&e.name)),
+                    .child(crate::rtl::display_text(self.sequence.as_ref().map_or(&*e.name, |(name, _)| name.as_str()))),
             );
 
         if let Some((tp, text)) = &self.text {
@@ -1793,15 +1820,16 @@ impl Preview {
         };
         // (the details can be switched off: Settings, "File details in the preview")
         if !cx.global::<crate::settings::Settings>().preview_details {
-            return self.with_scrollbar(col.into_any_element());
+            return self.with_scrollbar(col.into_any_element(), cx);
         }
-        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element())
+        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element(), cx)
     }
 }
 
 impl Preview {
     /// The pane's column with the file list's scrollbar beside it (shown as the list's is: Settings › scrollbars).
-    fn with_scrollbar(&self, body: AnyElement) -> AnyElement {
+    fn with_scrollbar(&self, body: AnyElement, cx: &App) -> AnyElement {
+        if !cx.global::<crate::settings::Settings>().show_scrollbar { return body; }
         div()
             .relative()
             .size_full()

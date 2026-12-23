@@ -3,6 +3,8 @@
 //!
 //!   cargo run --release -p rf-win --example copybench [work-dir] [runs]
 //!
+//! BENCH_KEEP leaves completed copies for independent content verification.
+//! BENCH_THREADS overrides automatic file parallelism for each transfer.
 //! The work dir defaults to %TEMP%\rf-copybench. Nothing outside it is touched.
 
 use std::path::PathBuf;
@@ -62,15 +64,32 @@ fn main() {
             _ => true,
         })
         .collect();
+    let disk = rf_win::drives::disk_kind(&work);
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    println!("{disk:?}: automatic drive limit is {} workers", rf_win::fastcopy::threads_for_kind(disk, cores));
+    let keep = std::env::var_os("BENCH_KEEP").is_some();
     for run in 0..runs {
         let dst = work.join(format!("hedef-{run}"));
-        let _ = std::fs::remove_dir_all(&dst);
-        std::fs::create_dir_all(&dst).unwrap();
+        if !keep {
+            let _ = std::fs::remove_dir_all(&dst);
+        }
+        std::fs::create_dir(&dst).unwrap();
         let tracker = Arc::new(Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false))));
+        if let Ok(value) = std::env::var("BENCH_THREADS") {
+            tracker.copy_threads.store(value.parse().expect("invalid worker count"), std::sync::atomic::Ordering::Relaxed);
+        }
         let t = Instant::now();
         let ok = rf_win::fastcopy::transfer(Transfer::Copy, &tops, &dst, tracker).unwrap();
         let secs = t.elapsed().as_secs_f32();
-        println!("run {run}: {secs:.2} s (ok={ok}) — {:.0} MB/s", (20.0 * 50.0 + 20000.0 * 4096.0 / 1048576.0) / secs);
-        let _ = std::fs::remove_dir_all(&dst);
+        assert!(ok, "copy stopped");
+        if keep {
+            println!("run {run}: {secs:.6} s (ok={ok})");
+        } else {
+            let small = 20000.0 * 4096.0 / 1048576.0;
+            let big = 20.0 * 50.0;
+            let mib = match only.as_str() { "small" => small, "big" => big, _ => small + big };
+            println!("run {run}: {secs:.6} s (ok={ok}) — {:.1} MiB/s", mib / secs);
+            let _ = std::fs::remove_dir_all(&dst);
+        }
     }
 }

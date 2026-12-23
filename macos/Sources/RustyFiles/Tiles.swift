@@ -1,5 +1,6 @@
 import AppKit
 import Quartz
+import ImageIO
 import QuickLookThumbnailing
 import ImageIO
 import UniformTypeIdentifiers
@@ -70,10 +71,8 @@ final class ThumbnailCache {
         }
         pending[key] = [done]
         let side = TileMetrics.visual
-        let request = QLThumbnailGenerator.Request(
-            fileAt: URL(fileURLWithPath: path), size: CGSize(width: side, height: side), scale: scale, representationTypes: .thumbnail)
-        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
-            let cg = rep?.cgImage
+        let url = URL(fileURLWithPath: path)
+        let finish: @Sendable (CGImage?) -> Void = { cg in
             Task { @MainActor in
                 let waiting = ThumbnailCache.shared.pending.removeValue(forKey: key) ?? []
                 guard let cg else {
@@ -84,6 +83,27 @@ final class ThumbnailCache {
                 ThumbnailCache.shared.images.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
                 ThumbnailCache.shared.keys.insert(key)
                 waiting.forEach { $0(image) }
+            }
+        }
+        // Decode common images off the main thread without waiting for Quick Look
+        // to launch or consulting its path cache after a file was replaced.
+        Task.detached(priority: .userInitiated) {
+            if ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased()),
+               let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: Int(ceil(side * scale)),
+                    kCGImageSourceShouldCacheImmediately: true
+                ]
+                if let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    return finish(image)
+                }
+            }
+            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: side, height: side),
+                                                        scale: scale, representationTypes: .thumbnail)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
+                finish(rep?.cgImage)
             }
         }
     }

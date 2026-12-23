@@ -11,6 +11,7 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use crate::pen_scroll::PenScroll;
 use rf_core::format;
 use rf_core::treemap::{Rect, squarify};
 use rf_win::diskusage::{DiskScan, DiskTree, Metric};
@@ -63,6 +64,7 @@ struct Cell {
 }
 
 pub struct DiskUsageView {
+    list_scroll: ScrollHandle,
     root: PathBuf,
     scan: Option<DiskScan>,
     /// (entries, bytes) while walking.
@@ -92,6 +94,7 @@ pub struct DiskUsageView {
 impl DiskUsageView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
+            list_scroll: ScrollHandle::new(),
             // on a spinning NTFS disk with the administrator switch on, the file table comes first (#1155); the walk is the fallback
             scan: Some(DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
             root,
@@ -548,7 +551,7 @@ impl Render for DiskUsageView {
         }
 
         // ---- list
-        let mut list = v_flex().id("du-list").flex_1().min_h_0().overflow_y_scroll().p_1();
+        let mut list = v_flex().id("du-list").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).pen_scroll(&self.list_scroll, None).p_1();
         for (i, &id) in self.kids.iter().take(LIST_MAX).enumerate() {
             let w = t.weight(id, metric);
             let frac = w as f32 / total as f32;
@@ -753,7 +756,7 @@ impl Render for DiskUsageView {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(v_flex().w(px(430.)).flex_shrink_0().h_full().border_r_1().border_color(p.divider).child(list))
+                    .child(v_flex().w(px(430.)).flex_shrink_0().h_full().border_r_1().border_color(p.divider).child(crate::pen_scroll::pane(list, &self.list_scroll, "du-bar", cx).flex_1().min_h_0()))
                     .child(div().relative().flex_1().min_w_0().h_full().p_2().child(div().relative().size_full().child(probe).child(map))),
             )
             .child(

@@ -27,6 +27,8 @@ static PENDING: Mutex<Option<UpdateInfo>> = Mutex::new(None);
 /// applied as the app starts (it then starts again on the new version).
 #[uniffi::export]
 pub fn updates_startup() {
+    // Weekly bundles are installed separately from the upstream channel.
+    if option_env!("RF_WEEKLY").is_some() { return; }
     VelopackApp::build().set_auto_apply_on_startup(true).run();
 }
 
@@ -36,6 +38,7 @@ pub(crate) fn is_beta(version: &str) -> bool {
 }
 
 fn manager(betas: bool) -> Option<UpdateManager> {
+    if option_env!("RF_WEEKLY").is_some() { return None; }
     // a copy that is a beta itself takes the next betas, as on Windows (installer::takes_betas)
     let betas = betas || is_beta(&installed_version().unwrap_or_default());
     UpdateManager::new(GithubSource::new(REPO, None, betas), None, None).ok()

@@ -569,24 +569,61 @@ mod disk_kind_tests {
 /// One `IOCTL_STORAGE_QUERY_PROPERTY` on the volume of drive letter `path` (opened with no access rights: a property query needs
 /// none), `input` in, the bytes Windows wrote out.
 fn storage_query(path: &std::path::Path, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
-    use windows::Win32::System::IO::DeviceIoControl;
     use windows::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
+    device_query(&volume_device(path)?, IOCTL_STORAGE_QUERY_PROPERTY, input, out_len)
+}
+
+fn volume_device(path: &std::path::Path) -> Option<String> {
     let s = path.to_str()?;
     let b = s.strip_prefix(r"\\?\").unwrap_or(s).as_bytes();
     if b.len() < 2 || b[1] != b':' || !b[0].is_ascii_alphabetic() {
         return None;
     }
-    let dev = crate::wide::wide(format!(r"\\.\{}:", b[0] as char));
+    Some(format!(r"\\.\{}:", b[0] as char))
+}
+
+// Dynamic volumes can reject storage queries even though the underlying
+// device supports them. Never infer a spanned volume's speed from one disk.
+fn backing_disk(path: &std::path::Path) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS;
+    use windows::Win32::System::Ioctl::VOLUME_DISK_EXTENTS;
+    let bytes = device_query(&volume_device(path)?, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], std::mem::size_of::<VOLUME_DISK_EXTENTS>())?;
+    single_disk(&bytes).map(|n| format!(r"\\.\PhysicalDrive{n}"))
+}
+
+#[test]
+fn disk_detection_requires_one_complete_extent() {
+    let mut bytes = [0u8; 32];
+    assert_eq!(single_disk(&bytes), None);
+    bytes[0] = 1;
+    bytes[8] = 7;
+    assert_eq!(single_disk(&bytes), Some(7));
+    assert_eq!(single_disk(&bytes[..12]), None);
+    bytes[0] = 2;
+    assert_eq!(single_disk(&bytes), None);
+}
+
+fn single_disk(bytes: &[u8]) -> Option<u32> {
+    use windows::Win32::System::Ioctl::{DISK_EXTENT, VOLUME_DISK_EXTENTS};
+    if bytes.len() < std::mem::size_of::<VOLUME_DISK_EXTENTS>() || u32_at(bytes, 0)? != 1 {
+        return None;
+    }
+    u32_at(bytes, std::mem::offset_of!(VOLUME_DISK_EXTENTS, Extents) + std::mem::offset_of!(DISK_EXTENT, DiskNumber))
+}
+
+fn device_query(device: &str, code: u32, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows::Win32::System::IO::DeviceIoControl;
+    let dev = crate::wide::wide(device);
     let mut out = vec![0u8; out_len.max(input.len())];
     unsafe {
         let h = CreateFileW(windows::core::PCWSTR(dev.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).ok()?;
         let mut got = 0u32;
         let ok = DeviceIoControl(
             h,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            Some(input.as_ptr() as *const _),
+            code,
+            (!input.is_empty()).then_some(input.as_ptr() as *const _),
             input.len() as u32,
             Some(out.as_mut_ptr() as *mut _),
             out.len() as u32,
@@ -609,7 +646,11 @@ pub fn disk_info(path: &std::path::Path) -> DiskInfo {
     let mut info = DiskInfo { seek_penalty: seek_penalty(path), removable: is_removable(path), ..Default::default() };
     // StorageDeviceProperty (0), standard query: STORAGE_DEVICE_DESCRIPTOR
     let q = [0u32.to_le_bytes(), 0u32.to_le_bytes(), [0; 4]].concat();
-    if let Some(d) = storage_query(path, &q, 1024) {
+    let descriptor = storage_query(path, &q, 1024).or_else(|| {
+        use windows::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
+        device_query(&backing_disk(path)?, IOCTL_STORAGE_QUERY_PROPERTY, &q, 1024)
+    });
+    if let Some(d) = descriptor {
         info.bus = u32_at(&d, 28).map(Bus::from_raw);
         info.removable |= d.get(10).is_some_and(|&r| r != 0);
         if let Some(off) = u32_at(&d, 16).filter(|&o| o > 0 && (o as usize) < d.len()) {

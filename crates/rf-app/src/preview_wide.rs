@@ -20,7 +20,7 @@ impl Preview {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         // (the same decisions as the pane at the right: a Windows handler, our player, else the thumbnail or the icon)
         let real = self.real_of(&path);
-        let handler = !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
+        let handler = self.sequence.is_none() && !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
         let playable = !handler && self.playable(&path, &e);
         let video = matches!(cat, Category::Video);
         let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
@@ -30,7 +30,7 @@ impl Preview {
         let has_block = text.is_some() || has_extra;
         let kind = if has_block {
             VisualKind::Compact
-        } else if handler || (playable && video) {
+        } else if self.sequence.is_some() || handler || (playable && video) {
             VisualKind::Wide
         } else if playable {
             // audio: the player bar stands under the picture and needs a box wide enough for it
@@ -53,7 +53,11 @@ impl Preview {
         // ---- the picture, and under it the player bar
         let bar_h = if playable { 36. + 8. } else { 0. };
         let (vw, vh) = (inner.visual_w, (inner.visual_h - bar_h).max(40.));
-        let visual: AnyElement = if video_on {
+        let visual: AnyElement = if let Some((_, view)) = &self.sequence {
+            let view = view.clone();
+            self.hide_host();
+            div().w(px(vw)).h(px(vh)).flex_shrink_0().rounded(theme::RADIUS).overflow_hidden().child(view).into_any_element()
+        } else if video_on {
             let me = cx.entity().downgrade();
             let hp = path.clone();
             div()
@@ -134,16 +138,14 @@ impl Preview {
                 .children(rows[r.clone()].iter().map(|(k, v)| prop_row(&p, k, v.clone())))
         });
         // a name too long for its line is cut with an ellipsis; its whole is in a tooltip
-        let full_name = SharedString::from(crate::rtl::display_text(&e.name));
-        let cut = pp::name_may_be_cut(e.name.chars().count(), if has_block { info_w } else { inner.props_w });
+        let name = self.sequence.as_ref().map_or(&*e.name, |(name, _)| name.as_str());
+        let full_name = SharedString::from(crate::rtl::display_text(name));
+        let cut = pp::name_may_be_cut(name.chars().count(), if has_block { info_w } else { inner.props_w });
         let info = v_flex()
             .id("pv-wide-info")
-            .min_w_0()
-            .h_full()
+            .size_full()
             .gap_1p5()
-            .overflow_y_scroll()
-            .when(has_block, |d| d.w(px(info_w)).flex_shrink_0())
-            .when(!has_block, |d| d.flex_1())
+            .overflow_y_scroll().track_scroll(&self.scroll).pen_scroll(&self.scroll, None)
             .child(
                 div()
                     .id("pv-wide-name")
@@ -159,17 +161,18 @@ impl Preview {
             )
             .child(h_flex().gap(px(pp::PROP_COL_GAP)).items_start().children(columns))
             .children(hash_under);
+        let info = crate::pen_scroll::pane(info, &self.scroll, "wide-info-bar", cx)
+            .min_w_0().when(has_block, |d| d.w(px(info_w)).flex_shrink_0())
+            .when(!has_block, |d| d.flex_1());
 
         // ---- a text / archive / shortcut block after the properties
         let block: Option<AnyElement> = if let Some(text) = text {
             let md = is_markdown(&e);
             Some(
-                div()
+                crate::pen_scroll::pane(div()
                     .id("preview-text")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
+                    .size_full()
+                    .overflow_y_scroll().track_scroll(&self.text_scroll).pen_scroll(&self.text_scroll, None)
                     .p_2()
                     .rounded(theme::RADIUS_SM)
                     .bg(p.tile_bg)
@@ -182,8 +185,8 @@ impl Preview {
                             .text_color(p.text_secondary)
                             .child(code_text(&text, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx))
                     })
-                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
-                    .into_any_element(),
+                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()))),
+                    &self.text_scroll, "wide-text-bar", cx).flex_1().min_w_0().into_any_element(),
             )
         } else {
             self.extra
@@ -193,7 +196,11 @@ impl Preview {
         };
 
         // ---- the actions column at the right (wide panes only)
-        let actions = inner.actions_w.zip(hash_side).map(|(w, el)| v_flex().id("pv-wide-actions").w(px(w)).flex_shrink_0().h_full().overflow_y_scroll().child(el));
+        let actions = inner.actions_w.zip(hash_side).map(|(w, el)| {
+            let body = v_flex().id("pv-wide-actions").size_full().overflow_y_scroll()
+                .track_scroll(&self.actions_scroll).pen_scroll(&self.actions_scroll, None).child(el);
+            crate::pen_scroll::pane(body, &self.actions_scroll, "wide-actions-bar", cx).w(px(w)).flex_shrink_0()
+        });
 
         h_flex()
             .id("preview-wide")

@@ -7,6 +7,7 @@ use crate::settings_find::{FIND_PEAK, FIND_PULSES, FIND_PULSE_MS, find_mark_for,
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crate::pen_scroll::PenScroll;
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -88,6 +89,7 @@ pub(crate) fn experimental_pill(p: &Palette) -> Div {
 
 /// Which page is shown and which expanders are open (kept while the app runs).
 struct Ui {
+    nav_scroll: ScrollHandle,
     /// Where Settings stands: a category, and a sub-page in it or its list of cards (`settings_nav`).
     at: Place,
     /// The search box's text at the last paint (Back needs to know whether the results are on screen).
@@ -120,7 +122,7 @@ pub(crate) fn nav_is_strip(pane_w: f32) -> bool {
 
 fn ui(cx: &mut App) -> &mut Ui {
     if !cx.has_global::<Ui>() {
-        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, hg_focus: Vec::new(), pane_w: 0.0 });
+        cx.set_global(Ui { nav_scroll: ScrollHandle::new(), at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, hg_focus: Vec::new(), pane_w: 0.0 });
     }
     cx.global_mut::<Ui>()
 }
@@ -1295,7 +1297,8 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     // width; the title and the search box are the full list's.
     let strip = nav_is_strip(ui(cx).pane_w);
     // (scrolls: the 13 entries need more than the 420 px the window may be as low as)
-    let mut nav = v_flex().id("settings-nav").w(px(if strip { NAV_STRIP_W } else { NAV_W })).flex_shrink_0().h_full().overflow_y_scroll().px_3().pt_5().gap_0p5();
+    let nav_scroll = ui(cx).nav_scroll.clone();
+    let mut nav = v_flex().id("settings-nav").size_full().overflow_y_scroll().track_scroll(&nav_scroll).pen_scroll(&nav_scroll, None).px_3().pt_5().gap_0p5();
     if !strip {
         nav = nav.child(div().px_2().pb_3().text_xl().font_weight(FontWeight::SEMIBOLD).child(t!("Ayarlar"))).child(
             h_flex()
@@ -1475,7 +1478,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
             .left_0()
             .size_full(),
         )
-        .child(nav)
+        .child(crate::pen_scroll::pane(nav, &nav_scroll, "settings-nav-bar", cx).w(px(if strip { NAV_STRIP_W } else { NAV_W })).flex_shrink_0())
         .child(
             // the page scrolls with a scrollbar over its right edge (issue 86: on Windows 10 nothing showed there was more below)
             div()
@@ -1486,7 +1489,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                 .child(
                     {
                         let scroll_seen = scroll.clone();
-                        div().id("settings-page").size_full().overflow_y_scroll().track_scroll(scroll).child(
+                        div().id("settings-page").size_full().overflow_y_scroll().track_scroll(scroll).pen_scroll(scroll, None).child(
                             v_flex()
                                 .relative()
                                 .w_full()
@@ -3960,7 +3963,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::PanelRight,
             t!("Kaydırma çubuğunu göster"),
-            Some(t!("Ayrıntılar ve Izgara listelerinin sağında; sürükleyin ya da bir yere tıklayıp oraya atlayın.")),
+            Some(t!("Dosya listelerinde, sütunlarda, kenar çubuğunda ve önizlemede kaydırma çubuklarını göster.")),
             sw("scrollbar", p, s.show_scrollbar, |s, v| s.show_scrollbar = v),
         )),
     ];
@@ -3983,6 +3986,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("scrollbar-always", p, s.scrollbar_always, |s, v| s.scrollbar_always = v),
         )));
     }
+    v.push((ag(AppearanceGroup::Window), card(
+        p,
+        L::PanelRight,
+        t!("Kalemle kaydırma"),
+        Some(t!("Orta düğmeyi basılı tutup yukarı veya aşağı hareket ettirin. Sütunlarda sağa veya sola da kaydırabilirsiniz. Bırakınca durur.")),
+        sw("pen-scroll", p, s.pen_scroll, |s, v| s.pen_scroll = v),
+    )));
     // HyperGlass look, right under the backdrop card (index 3) while Glass is the material
     if s.backdrop_in_use() == BackdropPref::Glass || crate::glass::forced() {
         v.insert(3, (ag(AppearanceGroup::Theme), hyperglass_card(p, s, cx)));
@@ -4965,6 +4975,9 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("hide-shortcut-ext", p, s.hide_shortcut_extensions, |s, v| s.hide_shortcut_extensions = v),
         ));
     }
+    v.push(card(p, L::Image, t!("Görüntü dizilerini grupla"),
+        Some(t!("Dosya işlemleri yalnızca ilk kareye uygulanır. Tüm kareler için gruplamayı kapatın.")),
+        sw("group-sequences", p, s.group_sequences, |s, v| s.group_sequences = v)));
     v.push(card(
         p,
         L::Link,
@@ -6664,6 +6677,21 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             t!("Hızlı dosya işlemleri"),
             Some(t!("Kopyalama, başka sürücüye taşıma ve kalıcı silme kendi paralel motorumuzla. Kapalıyken her şey Windows'un motoruyla yapılır.")),
             sw("fast-ops", p, s.fast_file_ops, |s, v| s.fast_file_ops = v),
+        ),
+        #[cfg(windows)]
+        card(
+            p,
+            L::Gauge,
+            t!("Paralel kopyalama"),
+            Some(t!("Hızlı dosya işlemlerinde aynı anda kopyalanacak dosya sayısı. Otomatik, sürücülere, dosya boyutlarına ve klasörlere göre seçer. Yüksek değerler yavaş disklerde hızı düşürebilir.")),
+            dropdown(
+                "copy-threads",
+                p,
+                s.copy_threads,
+                std::iter::once((0, t!("Otomatik").to_string()))
+                    .chain([1u8, 2, 4, 8, 16, 32, 64, 128].into_iter().map(|n| (n, n.to_string()))).collect(),
+                |s, v| s.copy_threads = v,
+            ),
         ),
         disk_kinds(p, s, cx),
     ]);

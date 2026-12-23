@@ -128,6 +128,7 @@ enum MainMenu {
         eq.allowsKeyEquivalentWhenHidden = true
         m.addItem(eq)
         m.addItem(.separator())
+        m.addItem(item(String(localized: "Group Image Sequences"), #selector(W.toggleSequences(_:))))
         m.addItem(item(String(localized: "Show Hidden Files"), #selector(W.toggleHidden(_:)), ".", [.command, .shift]))
         m.addItem(item(String(localized: "Refresh"), #selector(W.refresh(_:)), "r"))
         m.addItem(item(String(localized: "Collapse / Expand All Groups"), #selector(W.toggleAllGroups(_:)), "g", [.control, .shift]))
